@@ -22,7 +22,7 @@ import { StreamingZipWriter } from './streamingZip';
 
 export const DEFAULT_GUI_CONFIG: GuiConfig = {
   packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.6',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.7',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -283,6 +283,17 @@ export function loadNomeDesuProjectMedia(
   return result;
 }
 
+const MAX_BG_PACK_FRAMES = 120;
+const MAX_OVERLAY_PACK_FRAMES = 60;
+const MAX_PRESET_PACK_FRAMES = 24;
+const MIN_PACK_FRAME_DURATION = 0.016;
+const MAX_PACK_FRAME_DURATION = 2.0;
+
+function normalizePackFrameDuration(raw?: number, fallback = 0.04): number {
+  const val = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  return Number(Math.max(MIN_PACK_FRAME_DURATION, Math.min(MAX_PACK_FRAME_DURATION, val)).toFixed(3));
+}
+
 function buildFrameChainJson(
   bgFrameCount: number,
   bgFrameDuration: number,
@@ -290,12 +301,13 @@ function buildFrameChainJson(
   overlayFrameDuration: number,
   overlayFill: boolean,
 ): Record<string, unknown> {
-  const count = Math.max(2, Math.min(24, bgFrameCount));
+  const count = Math.max(2, Math.min(MAX_BG_PACK_FRAMES, Math.round(bgFrameCount)));
+  const safeBgDur = normalizePackFrameDuration(bgFrameDuration, 0.04);
   const controls: Array<Record<string, unknown>> = [];
   const anims: Record<string, unknown> = {};
   const visibleOffset: [number, number] = [0, 0];
   const hiddenOffset: [string, number] = ['200%', 0];
-  const restDuration = Number(((count - 1) * bgFrameDuration).toFixed(3));
+  const restDuration = Number(((count - 1) * safeBgDur).toFixed(3));
 
   for (let i = 0; i < count; i++) {
     const showName = `nomedesu_frame_show_${i}`;
@@ -324,7 +336,7 @@ function buildFrameChainJson(
       anims[initName] = {
         anim_type: 'offset',
         easing: 'linear',
-        duration: Number((i * bgFrameDuration).toFixed(3)),
+        duration: Number((i * safeBgDur).toFixed(3)),
         from: hiddenOffset,
         to: hiddenOffset,
         next: `@nomedesu_background.${showName}`,
@@ -349,8 +361,9 @@ function buildFrameChainJson(
       },
     });
   } else if (overlayFrameCount >= 2) {
-    const oCount = Math.min(24, overlayFrameCount);
-    const oRest = Number(((oCount - 1) * overlayFrameDuration).toFixed(3));
+    const oCount = Math.min(MAX_OVERLAY_PACK_FRAMES, Math.round(overlayFrameCount));
+    const safeOvDur = normalizePackFrameDuration(overlayFrameDuration, 0.05);
+    const oRest = Number(((oCount - 1) * safeOvDur).toFixed(3));
     for (let i = 0; i < oCount; i++) {
       const showName = `nomedesu_overlay_show_${i}`;
       const hideName = `nomedesu_overlay_hide_${i}`;
@@ -378,7 +391,7 @@ function buildFrameChainJson(
         anims[initName] = {
           anim_type: 'offset',
           easing: 'linear',
-          duration: Number((i * overlayFrameDuration).toFixed(3)),
+          duration: Number((i * safeOvDur).toFixed(3)),
           from: hiddenOffset,
           to: hiddenOffset,
           next: `@nomedesu_background.${showName}`,
@@ -864,7 +877,7 @@ export function writeNomeDesuProjectFiles(
     format_version: 2,
     header: {
       name: config.packName.trim() || 'NomeDesu Custom UI',
-      description: config.description.trim() || 'Built with PEADDED v0.3.6',
+      description: config.description.trim() || 'Built with PEADDED v0.3.7',
       uuid: headerUuid,
       version: config.version,
       min_engine_version: config.minEngineVersion,
@@ -880,7 +893,7 @@ export function writeNomeDesuProjectFiles(
     metadata: {
       authors: [config.author.trim() || 'PEADDED'],
       generated_with: {
-        peadded: ['0.3.6'],
+        peadded: ['0.3.7'],
       },
     },
   };
@@ -906,14 +919,14 @@ export function writeNomeDesuProjectFiles(
   );
   const bgType = config.bgMediaType || (config.customBgDataUrl ? 'image' : 'preset');
   let activeBgAnimated = false;
-  let activeBgFrameCount = Math.max(2, Math.min(24, config.frameCount));
+  let activeBgFrameCount = Math.max(2, Math.min(MAX_PRESET_PACK_FRAMES, Math.round(config.frameCount || 12)));
 
   if ((bgType === 'video' || bgType === 'gif') && !media?.clearBgMedia) {
     if (media?.bgFramesDataUrls && media.bgFramesDataUrls.length > 0) {
       const decodedFrames = media.bgFramesDataUrls
         .map((u) => decodeDataUrlPng(u))
         .filter((buf): buf is Buffer => buf !== null)
-        .slice(0, 24);
+        .slice(0, MAX_BG_PACK_FRAMES);
       if (decodedFrames.length > 0) {
         writeFile('nomedesu_background/nomedesu_background_static.png', decodedFrames[0]);
         for (let i = 0; i < decodedFrames.length; i++) {
@@ -924,7 +937,7 @@ export function writeNomeDesuProjectFiles(
         activeBgAnimated = decodedFrames.length >= 2;
       }
     } else {
-      const existingCount = countNumberedFrames(bgFramesDir);
+      const existingCount = Math.min(MAX_BG_PACK_FRAMES, countNumberedFrames(bgFramesDir));
       if (existingCount >= 2) {
         activeBgFrameCount = existingCount;
         activeBgAnimated = true;
@@ -933,7 +946,7 @@ export function writeNomeDesuProjectFiles(
       if (!fs.existsSync(bgStaticFullPath)) {
         writeFile(
           'nomedesu_background/nomedesu_background_static.png',
-          renderAnimeFramePng(config.animePreset, config.accentHex, 0, activeBgFrameCount),
+          renderAnimeFramePng(config.animePreset, config.accentHex, 0, Math.min(MAX_PRESET_PACK_FRAMES, activeBgFrameCount)),
         );
       } else {
         fileCount++;
@@ -979,14 +992,14 @@ export function writeNomeDesuProjectFiles(
       const decodedOverlay = media.animOverlayFramesDataUrls
         .map((u) => decodeDataUrlPng(u))
         .filter((buf): buf is Buffer => buf !== null)
-        .slice(0, 24);
+        .slice(0, MAX_OVERLAY_PACK_FRAMES);
       for (let i = 0; i < decodedOverlay.length; i++) {
         writeFile(`nomedesu_background/nomedesu_overlay_frame/${i}_frame.png`, decodedOverlay[i]);
       }
       cleanStaleNumberedFrames(overlayDir, decodedOverlay.length);
       activeOverlayCount = decodedOverlay.length;
     } else {
-      activeOverlayCount = countNumberedFrames(overlayDir);
+      activeOverlayCount = Math.min(MAX_OVERLAY_PACK_FRAMES, countNumberedFrames(overlayDir));
       fileCount += activeOverlayCount;
     }
   } else if (fs.existsSync(overlayDir)) {
@@ -1020,7 +1033,8 @@ export function writeNomeDesuProjectFiles(
   };
   writeFile('ui/_ui_defs.json', JSON.stringify(uiDefs, null, 2));
 
-  const overlayFrameDuration = Number((config.customAnimFrameDuration || 0.05).toFixed(3));
+  const bgFrameDuration = normalizePackFrameDuration(config.frameDuration, 0.04);
+  const overlayFrameDuration = normalizePackFrameDuration(config.customAnimFrameDuration, 0.05);
   const uiConfig = {
     namespace: 'nomedesu_config',
     nomedesu_main_config: {
@@ -1041,7 +1055,7 @@ export function writeNomeDesuProjectFiles(
       '$use_setting_background_static_customs|default': true,
       '$use_background_animation|default': activeBgAnimated,
       '$use_custom_overlay_animation|default': activeOverlayCount > 0,
-      '$nomedesu_frame_duration|default': Number(config.frameDuration.toFixed(3)),
+      '$nomedesu_frame_duration|default': bgFrameDuration,
       '$nomedesu_overlay_frame_duration|default': overlayFrameDuration,
       '$nomedesu_back_button_with_label|default': config.showBackButtonLabel,
       '$black_background_layer_alpha|default': Number(clamp01(config.blackOverlayAlpha).toFixed(2)),
@@ -1152,7 +1166,7 @@ export function writeNomeDesuProjectFiles(
     JSON.stringify(
       buildFrameChainJson(
         activeBgFrameCount,
-        config.frameDuration,
+        bgFrameDuration,
         activeOverlayCount,
         overlayFrameDuration,
         config.customAnimFit === 'cover',

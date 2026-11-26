@@ -52,6 +52,10 @@ import type {
 import {
   extractAndValidateGreenScreen,
   extractBackgroundMedia,
+  MAX_BG_MEDIA_FRAMES,
+  MAX_FRAME_DURATION_SEC,
+  MAX_PRESET_FRAMES,
+  MIN_FRAME_DURATION_SEC,
   normalizePackIconFile,
   rekeyGreenScreenFrames,
   type RawFrameBuffer,
@@ -69,7 +73,7 @@ interface GuiCreatorModeProps {
 
 const DEFAULT_CONFIG: GuiConfig = {
   packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.6',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.7',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -98,6 +102,23 @@ const DEFAULT_CONFIG: GuiConfig = {
 
 const ACCENT_SWATCHES = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#e2e8f0'];
 const FONTS: NomeDesuFontType[] = ['NotoSans', 'Nunito', 'ComicRelief', 'SamsungOne700'];
+
+function formatFrameSpeed(durationSec: number): string {
+  const safe = Math.max(
+    MIN_FRAME_DURATION_SEC,
+    Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0.04,
+  );
+  const fps = 1 / safe;
+  const fpsText = fps >= 10 ? `${Math.round(fps)}` : `${Number(fps.toFixed(1))}`;
+  const durText = safe.toFixed(3).replace(/0$/, '');
+  return `${durText}s (${fpsText} FPS)`;
+}
+
+function computeSpeedSliderMax(currentDuration: number, autoDuration?: number): number {
+  const peak = Math.max(currentDuration || 0.04, autoDuration || 0.04);
+  if (peak <= 0.3) return 0.4;
+  return Math.min(MAX_FRAME_DURATION_SEC, Number((Math.ceil(peak * 5) / 5 + 0.1).toFixed(2)));
+}
 
 function hydrateConfig(raw?: GuiConfig): GuiConfig {
   const base = raw || DEFAULT_CONFIG;
@@ -138,6 +159,9 @@ export function GuiCreatorMode({
   const [bgFrameUrls, setBgFrameUrls] = useState<string[]>([]);
   const [bgMediaDirty, setBgMediaDirty] = useState(false);
   const [processingBg, setProcessingBg] = useState(false);
+  const bgSourceFileRef = useRef<File | null>(null);
+  const bgExtractSeqRef = useRef(0);
+  const bgReextractTimerRef = useRef<number | null>(null);
 
   const [animOverlayUrls, setAnimOverlayUrls] = useState<string[]>([]);
   const [animOverlayDirty, setAnimOverlayDirty] = useState(false);
@@ -147,6 +171,21 @@ export function GuiCreatorMode({
   const rawGreenFramesRef = useRef<RawFrameBuffer[]>([]);
 
   useEffect(() => {
+    return () => {
+      if (bgReextractTimerRef.current !== null) {
+        window.clearTimeout(bgReextractTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (bgReextractTimerRef.current !== null) {
+      window.clearTimeout(bgReextractTimerRef.current);
+      bgReextractTimerRef.current = null;
+    }
+    bgExtractSeqRef.current += 1;
+    bgSourceFileRef.current = null;
+    setProcessingBg(false);
     setConfig(hydrateConfig(activeProject?.guiConfig));
     setLastExportPath(activeProject?.lastExportPath || null);
     setUndoStack([]);
@@ -159,11 +198,28 @@ export function GuiCreatorMode({
     rawGreenFramesRef.current = [];
 
     if (activeProject?.id) {
-      void window.peadded.loadGuiProjectMedia(activeProject.id).then((loaded) => {
+      const targetProjectId = activeProject.id;
+      void window.peadded.loadGuiProjectMedia(targetProjectId).then((loaded) => {
         if (loaded.packIconDataUrl) setPackIconPreview(loaded.packIconDataUrl);
         setBgStaticUrl(loaded.bgStaticDataUrl);
         setBgFrameUrls(loaded.bgFramesDataUrls);
         setAnimOverlayUrls(loaded.animOverlayFramesDataUrls);
+        if (loaded.bgFramesDataUrls.length >= 2) {
+          setConfig((prev) => {
+            if (prev.bgMediaType !== 'video' && prev.bgMediaType !== 'gif') return prev;
+            if (
+              prev.frameCount === loaded.bgFramesDataUrls.length &&
+              prev.bgMediaFrameCount === loaded.bgFramesDataUrls.length
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              frameCount: loaded.bgFramesDataUrls.length,
+              bgMediaFrameCount: loaded.bgFramesDataUrls.length,
+            };
+          });
+        }
       });
     } else {
       setBgStaticUrl(undefined);
@@ -297,50 +353,177 @@ export function GuiCreatorMode({
 
   const handleUploadBgMedia = async (file?: File) => {
     if (!file) return;
+    if (bgReextractTimerRef.current !== null) {
+      window.clearTimeout(bgReextractTimerRef.current);
+      bgReextractTimerRef.current = null;
+    }
+    const seq = ++bgExtractSeqRef.current;
     setProcessingBg(true);
     try {
-      const extracted = await extractBackgroundMedia(file, config.frameCount, lang);
+      const extracted = await extractBackgroundMedia(file, lang);
+      if (seq !== bgExtractSeqRef.current) return;
+      const isAnimated = extracted.mediaType === 'video' || extracted.mediaType === 'gif';
+      bgSourceFileRef.current = isAnimated ? file : null;
       setBgStaticUrl(extracted.staticDataUrl);
       setBgFrameUrls(extracted.framesDataUrls);
       setBgMediaDirty(true);
-      patch({
+      setConfig((prev) => ({
+        ...prev,
         bgMediaType: extracted.mediaType,
         bgMediaName: file.name,
-        bgMediaFrameCount: extracted.framesDataUrls.length,
-        useBackgroundAnimation: extracted.mediaType === 'video' || extracted.mediaType === 'gif',
-        frameDuration:
-          extracted.mediaType === 'video' || extracted.mediaType === 'gif'
-            ? extracted.suggestedFrameDuration
-            : config.frameDuration,
-      });
+        bgMediaFrameCount: extracted.extractedFrameCount,
+        bgMediaSourceFrameCount: extracted.sourceFrameCount,
+        bgMediaDurationSec: extracted.sourceDurationSec,
+        bgMediaSourceFps: extracted.sourceFps,
+        bgMediaAutoFrameDuration: isAnimated ? extracted.suggestedFrameDuration : undefined,
+        bgMediaAutoFrameCount: isAnimated ? extracted.extractedFrameCount : undefined,
+        useBackgroundAnimation: isAnimated,
+        ...(isAnimated
+          ? {
+              frameCount: extracted.extractedFrameCount,
+              frameDuration: extracted.suggestedFrameDuration,
+            }
+          : {}),
+      }));
       onToast(
         tr(
           lang,
           extracted.mediaType === 'image'
             ? `เพิ่มรูปพื้นหลัง "${file.name}" แล้ว`
-            : `ดึงเฟรมจาก ${extracted.mediaType.toUpperCase()} "${file.name}" สำเร็จ (${extracted.framesDataUrls.length} เฟรม)`,
+            : `ปรับความเร็วและจำนวนเฟรมตาม ${extracted.mediaType.toUpperCase()} "${file.name}" แล้ว (${extracted.extractedFrameCount} เฟรม · ${formatFrameSpeed(extracted.suggestedFrameDuration)})`,
           extracted.mediaType === 'image'
             ? `Loaded background image "${file.name}"`
-            : `Extracted ${extracted.framesDataUrls.length} frames from ${extracted.mediaType.toUpperCase()} "${file.name}"`,
+            : `Auto-matched ${extracted.mediaType.toUpperCase()} "${file.name}" (${extracted.extractedFrameCount} frames · ${formatFrameSpeed(extracted.suggestedFrameDuration)})`,
         ),
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr(lang, 'อ่านไฟล์สื่อไม่สำเร็จ', 'Failed to load media'));
     } finally {
-      setProcessingBg(false);
+      if (seq === bgExtractSeqRef.current) {
+        setProcessingBg(false);
+      }
+    }
+  };
+
+  const handleReextractBgFrameCount = async (targetCount?: number, notify = false) => {
+    const sourceFile = bgSourceFileRef.current;
+    if (!sourceFile) return;
+    const seq = ++bgExtractSeqRef.current;
+    setProcessingBg(true);
+    try {
+      const extracted = await extractBackgroundMedia(sourceFile, lang, targetCount);
+      if (seq !== bgExtractSeqRef.current) return;
+      const isAnimated = extracted.mediaType === 'video' || extracted.mediaType === 'gif';
+      setBgStaticUrl(extracted.staticDataUrl);
+      setBgFrameUrls(extracted.framesDataUrls);
+      setBgMediaDirty(true);
+      setConfig((prev) => ({
+        ...prev,
+        bgMediaFrameCount: extracted.extractedFrameCount,
+        bgMediaSourceFrameCount: extracted.sourceFrameCount,
+        bgMediaDurationSec: extracted.sourceDurationSec,
+        bgMediaSourceFps: extracted.sourceFps,
+        ...(isAnimated
+          ? {
+              bgMediaAutoFrameDuration: extracted.suggestedFrameDuration,
+              ...(targetCount === undefined
+                ? { bgMediaAutoFrameCount: extracted.extractedFrameCount }
+                : {}),
+            }
+          : {}),
+        frameCount: extracted.extractedFrameCount,
+        frameDuration: extracted.suggestedFrameDuration,
+      }));
+      if (notify) {
+        onToast(
+          tr(
+            lang,
+            `ซิงก์ตามไฟล์ต้นฉบับแล้ว (${extracted.extractedFrameCount} เฟรม · ${formatFrameSpeed(extracted.suggestedFrameDuration)})`,
+            `Synced to source media (${extracted.extractedFrameCount} frames · ${formatFrameSpeed(extracted.suggestedFrameDuration)})`,
+          ),
+        );
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'ดึงเฟรมใหม่ไม่สำเร็จ', 'Failed to re-extract frames'));
+    } finally {
+      if (seq === bgExtractSeqRef.current) {
+        setProcessingBg(false);
+      }
+    }
+  };
+
+  const handlePackFrameCountChange = (nextCount: number) => {
+    const activeBgType = config.bgMediaType || 'preset';
+    if (activeBgType === 'video' || activeBgType === 'gif') {
+      if (!bgSourceFileRef.current) return;
+      patch({ frameCount: nextCount });
+      if (bgReextractTimerRef.current !== null) {
+        window.clearTimeout(bgReextractTimerRef.current);
+      }
+      bgReextractTimerRef.current = window.setTimeout(() => {
+        bgReextractTimerRef.current = null;
+        void handleReextractBgFrameCount(nextCount);
+      }, 320);
+      return;
+    }
+    patch({ frameCount: nextCount });
+  };
+
+  const handleResetBgSpeedToFile = () => {
+    if (config.bgMediaAutoFrameDuration) {
+      patch({ frameDuration: config.bgMediaAutoFrameDuration });
+      onToast(
+        tr(
+          lang,
+          `รีเซ็ตความเร็วตามไฟล์แล้ว (${formatFrameSpeed(config.bgMediaAutoFrameDuration)})`,
+          `Reset speed to source media (${formatFrameSpeed(config.bgMediaAutoFrameDuration)})`,
+        ),
+      );
+    }
+  };
+
+  const handleResetBgCountToFile = () => {
+    if (bgReextractTimerRef.current !== null) {
+      window.clearTimeout(bgReextractTimerRef.current);
+      bgReextractTimerRef.current = null;
+    }
+    if (bgSourceFileRef.current) {
+      void handleReextractBgFrameCount(undefined, true);
     }
   };
 
   const handleClearBgMedia = () => {
+    if (bgReextractTimerRef.current !== null) {
+      window.clearTimeout(bgReextractTimerRef.current);
+      bgReextractTimerRef.current = null;
+    }
+    bgExtractSeqRef.current += 1;
+    bgSourceFileRef.current = null;
+    setProcessingBg(false);
     setBgStaticUrl(undefined);
     setBgFrameUrls([]);
     setBgMediaDirty(true);
-    patch({
-      bgMediaType: 'preset',
-      bgMediaName: undefined,
-      bgMediaFrameCount: undefined,
-      customBgDataUrl: undefined,
-      useBackgroundAnimation: config.animePreset !== 'static_custom',
+    setConfig((prev) => {
+      const wasAnimatedMedia = prev.bgMediaType === 'video' || prev.bgMediaType === 'gif';
+      return {
+        ...prev,
+        bgMediaType: 'preset',
+        bgMediaName: undefined,
+        bgMediaFrameCount: undefined,
+        bgMediaSourceFrameCount: undefined,
+        bgMediaDurationSec: undefined,
+        bgMediaSourceFps: undefined,
+        bgMediaAutoFrameDuration: undefined,
+        bgMediaAutoFrameCount: undefined,
+        customBgDataUrl: undefined,
+        useBackgroundAnimation: prev.animePreset !== 'static_custom',
+        ...(wasAnimatedMedia
+          ? {
+              frameCount: DEFAULT_CONFIG.frameCount,
+              frameDuration: DEFAULT_CONFIG.frameDuration,
+            }
+          : {}),
+      };
     });
   };
 
@@ -351,13 +534,7 @@ export function GuiCreatorMode({
     try {
       const thresh = config.chromaKeyThreshold ?? 0.44;
       const smooth = config.chromaKeySmoothness ?? 0.12;
-      const result = await extractAndValidateGreenScreen(
-        file,
-        Math.min(18, config.frameCount),
-        thresh,
-        smooth,
-        lang,
-      );
+      const result = await extractAndValidateGreenScreen(file, thresh, smooth, lang);
       rawGreenFramesRef.current = result.rawFrames;
       setAnimOverlayUrls(result.keyedDataUrls);
       setAnimOverlayDirty(true);
@@ -365,14 +542,18 @@ export function GuiCreatorMode({
       patch({
         customAnimEnabled: true,
         customAnimName: file.name,
-        customAnimFrameCount: result.keyedDataUrls.length,
+        customAnimFrameCount: result.extractedFrameCount,
         customAnimFrameDuration: result.suggestedFrameDuration,
+        customAnimSourceFrameCount: result.sourceFrameCount,
+        customAnimDurationSec: result.sourceDurationSec,
+        customAnimSourceFps: result.sourceFps,
+        customAnimAutoFrameDuration: result.suggestedFrameDuration,
       });
       onToast(
         tr(
           lang,
-          `ตัดพื้นหลัง Green Screen สำเร็จ (${result.keyedDataUrls.length} เฟรม)`,
-          `Green Screen keyed successfully (${result.keyedDataUrls.length} frames)`,
+          `ตัดพื้นหลัง Green Screen สำเร็จ (${result.extractedFrameCount} เฟรม · ${formatFrameSpeed(result.suggestedFrameDuration)})`,
+          `Green Screen keyed successfully (${result.extractedFrameCount} frames · ${formatFrameSpeed(result.suggestedFrameDuration)})`,
         ),
       );
     } catch (err) {
@@ -409,6 +590,10 @@ export function GuiCreatorMode({
       customAnimEnabled: false,
       customAnimName: undefined,
       customAnimFrameCount: undefined,
+      customAnimSourceFrameCount: undefined,
+      customAnimDurationSec: undefined,
+      customAnimSourceFps: undefined,
+      customAnimAutoFrameDuration: undefined,
     });
   };
 
@@ -500,6 +685,42 @@ export function GuiCreatorMode({
 
   const enabledScreens = GUI_SCREEN_CATALOG.filter((m) => screens[m.id].enabled);
   const bgType = config.bgMediaType || 'preset';
+  const isAnimatedBgMedia = bgType === 'video' || bgType === 'gif';
+  const isStaticBgImage = bgType === 'image';
+  const actionsDisabled = busy || processingBg || processingAnim;
+  const bgSpeedSliderMax = isAnimatedBgMedia
+    ? computeSpeedSliderMax(config.frameDuration, config.bgMediaAutoFrameDuration)
+    : 0.18;
+  const bgFrameSliderMax = isAnimatedBgMedia
+    ? bgType === 'gif' && config.bgMediaSourceFrameCount
+      ? Math.max(2, Math.min(MAX_BG_MEDIA_FRAMES, config.bgMediaSourceFrameCount))
+      : Math.max(
+          2,
+          Math.min(
+            MAX_BG_MEDIA_FRAMES,
+            config.bgMediaSourceFrameCount
+              ? Math.max(config.bgMediaSourceFrameCount, config.frameCount)
+              : MAX_BG_MEDIA_FRAMES,
+          ),
+        )
+    : MAX_PRESET_FRAMES;
+  const canAdjustMediaFrameCount = isAnimatedBgMedia && Boolean(bgSourceFileRef.current) && bgFrameSliderMax > 2;
+  const isBgSpeedMatched =
+    isAnimatedBgMedia &&
+    config.bgMediaAutoFrameDuration !== undefined &&
+    Math.abs(config.frameDuration - config.bgMediaAutoFrameDuration) < 0.0015;
+  const isBgCountMatched =
+    isAnimatedBgMedia &&
+    config.bgMediaAutoFrameCount !== undefined &&
+    config.frameCount === config.bgMediaAutoFrameCount;
+  const overlaySpeedVal = config.customAnimFrameDuration ?? 0.05;
+  const overlaySpeedSliderMax = computeSpeedSliderMax(
+    overlaySpeedVal,
+    config.customAnimAutoFrameDuration,
+  );
+  const isOverlaySpeedModified =
+    config.customAnimAutoFrameDuration !== undefined &&
+    Math.abs(overlaySpeedVal - config.customAnimAutoFrameDuration) >= 0.0015;
   const selectedButtons =
     selectedWidget && selectedWidget.kind === 'button_group'
       ? getWidgetLocalizedButtons(activeScreenId, selectedWidget, lang)
@@ -520,14 +741,19 @@ export function GuiCreatorMode({
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn" disabled={busy} onClick={() => void handleSave()}>
+          <button
+            type="button"
+            className="btn"
+            disabled={actionsDisabled}
+            onClick={() => void handleSave()}
+          >
             <Save size={15} strokeWidth={1.75} />
             <span>{tr(lang, 'บันทึก', 'Save')}</span>
           </button>
           <button
             type="button"
             className="btn"
-            disabled={busy}
+            disabled={actionsDisabled}
             onClick={() => void handleExport('folder')}
           >
             <FolderOutput size={15} strokeWidth={1.75} />
@@ -536,7 +762,7 @@ export function GuiCreatorMode({
           <button
             type="button"
             className="btn"
-            disabled={busy}
+            disabled={actionsDisabled}
             onClick={() => void handleExport('install_minecraft')}
           >
             <PackageCheck size={15} strokeWidth={1.75} />
@@ -545,7 +771,7 @@ export function GuiCreatorMode({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy}
+            disabled={actionsDisabled}
             onClick={() => void handleExport('mcpack')}
           >
             <Download size={15} strokeWidth={1.75} />
@@ -1018,13 +1244,35 @@ export function GuiCreatorMode({
                   )}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  {config.bgMediaName
-                    ? config.bgMediaName
-                    : tr(
-                        lang,
-                        'รองรับ .mp4, .webm, .mov, .gif, .png, .jpg (ดึงเฟรมลงแพ็กอัตโนมัติ)',
-                        'Supports .mp4, .webm, .mov, .gif, .png, .jpg (auto-extracts frames).',
+                  {config.bgMediaName ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {config.bgMediaName}
+                      </span>
+                      {isAnimatedBgMedia && (
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                          {config.bgMediaSourceFrameCount &&
+                          config.bgMediaSourceFrameCount > (bgFrameUrls.length || config.frameCount)
+                            ? tr(
+                                lang,
+                                `ดึง ${bgFrameUrls.length || config.frameCount}/${config.bgMediaSourceFrameCount} เฟรม${config.bgMediaDurationSec ? ` · ${config.bgMediaDurationSec}s` : ''}${config.bgMediaSourceFps ? ` · ต้นฉบับ ${config.bgMediaSourceFps} FPS` : ''}`,
+                                `Sampled ${bgFrameUrls.length || config.frameCount}/${config.bgMediaSourceFrameCount}f${config.bgMediaDurationSec ? ` · ${config.bgMediaDurationSec}s` : ''}${config.bgMediaSourceFps ? ` · Src ${config.bgMediaSourceFps} FPS` : ''}`,
+                              )
+                            : tr(
+                                lang,
+                                `${bgFrameUrls.length || config.frameCount} เฟรม${config.bgMediaDurationSec ? ` · ${config.bgMediaDurationSec}s` : ''}${config.bgMediaSourceFps ? ` · ${config.bgMediaSourceFps} FPS` : ''} (ซิงก์อัตโนมัติ)`,
+                                `${bgFrameUrls.length || config.frameCount} frames${config.bgMediaDurationSec ? ` · ${config.bgMediaDurationSec}s` : ''}${config.bgMediaSourceFps ? ` · ${config.bgMediaSourceFps} FPS` : ''} (Auto-matched)`,
+                              )}
+                        </span>
                       )}
+                    </div>
+                  ) : (
+                    tr(
+                      lang,
+                      'รองรับ .mp4, .webm, .mov, .gif, .png, .jpg (ปรับความเร็วและจำนวนเฟรมตามไฟล์อัตโนมัติ)',
+                      'Supports .mp4, .webm, .mov, .gif, .png, .jpg (auto-matches frame speed & count).',
+                    )
+                  )}
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <label className="btn btn-sm" style={{ flex: 1 }}>
@@ -1193,16 +1441,32 @@ export function GuiCreatorMode({
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                       <div className="field">
                         <label className="field-label">
-                          <span>{tr(lang, 'ความเร็วอนิเมชัน', 'Overlay Speed')}</span>
-                          <span>{(config.customAnimFrameDuration ?? 0.05).toFixed(2)}s</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span>{tr(lang, 'ความเร็วอนิเมชัน', 'Overlay Speed')}</span>
+                            {isOverlaySpeedModified && config.customAnimAutoFrameDuration && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ height: 18, padding: '0 6px', fontSize: 10 }}
+                                onClick={() =>
+                                  patch({ customAnimFrameDuration: config.customAnimAutoFrameDuration })
+                                }
+                              >
+                                {tr(lang, 'ตามไฟล์', 'Sync')}
+                              </button>
+                            )}
+                          </span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                            {formatFrameSpeed(overlaySpeedVal)}
+                          </span>
                         </label>
                         <input
                           type="range"
                           className="range-input"
-                          min={0.02}
-                          max={0.18}
-                          step={0.01}
-                          value={config.customAnimFrameDuration ?? 0.05}
+                          min={MIN_FRAME_DURATION_SEC}
+                          max={overlaySpeedSliderMax}
+                          step={0.001}
+                          value={overlaySpeedVal}
                           onChange={(e) => patch({ customAnimFrameDuration: Number(e.target.value) })}
                         />
                       </div>
@@ -1234,16 +1498,36 @@ export function GuiCreatorMode({
                       type="button"
                       className={`preset-btn ${config.animePreset === p.id && bgType === 'preset' ? 'active' : ''}`}
                       onClick={() => {
+                        if (bgReextractTimerRef.current !== null) {
+                          window.clearTimeout(bgReextractTimerRef.current);
+                          bgReextractTimerRef.current = null;
+                        }
                         if (bgType !== 'preset') {
+                          bgExtractSeqRef.current += 1;
+                          bgSourceFileRef.current = null;
+                          setProcessingBg(false);
                           setBgStaticUrl(undefined);
                           setBgFrameUrls([]);
                           setBgMediaDirty(true);
                         }
+                        const wasAnimatedMedia = bgType === 'video' || bgType === 'gif';
                         patch({
                           animePreset: p.id,
                           bgMediaType: 'preset',
                           bgMediaName: undefined,
+                          bgMediaFrameCount: undefined,
+                          bgMediaSourceFrameCount: undefined,
+                          bgMediaDurationSec: undefined,
+                          bgMediaSourceFps: undefined,
+                          bgMediaAutoFrameDuration: undefined,
+                          bgMediaAutoFrameCount: undefined,
                           useBackgroundAnimation: p.id !== 'static_custom',
+                          ...(wasAnimatedMedia
+                            ? {
+                                frameCount: DEFAULT_CONFIG.frameCount,
+                                frameDuration: DEFAULT_CONFIG.frameDuration,
+                              }
+                            : {}),
                         });
                       }}
                     >
@@ -1264,38 +1548,106 @@ export function GuiCreatorMode({
 
               <div className="field">
                 <label className="field-label">
-                  <span>{tr(lang, 'ความเร็วเฟรมพื้นหลัง', 'Background Frame Speed')}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span>{tr(lang, 'ความเร็วเฟรมพื้นหลัง', 'Background Frame Speed')}</span>
+                    {isAnimatedBgMedia && isBgSpeedMatched && (
+                      <span className="tag tag-accent" style={{ fontSize: 10, padding: '1px 6px' }}>
+                        {tr(lang, `ตาม ${bgType.toUpperCase()}`, `Auto ${bgType.toUpperCase()}`)}
+                      </span>
+                    )}
+                    {isAnimatedBgMedia && !isBgSpeedMatched && config.bgMediaAutoFrameDuration && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                        onClick={handleResetBgSpeedToFile}
+                      >
+                        <RotateCcw size={10} strokeWidth={2} />
+                        <span>{tr(lang, 'ตามไฟล์เดิม', 'Sync to File')}</span>
+                      </button>
+                    )}
+                  </span>
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
-                    {config.frameDuration.toFixed(2)}s ({Math.round(1 / config.frameDuration)} FPS)
+                    {isStaticBgImage
+                      ? tr(lang, 'ภาพนิ่ง', 'Static')
+                      : formatFrameSpeed(config.frameDuration)}
                   </span>
                 </label>
                 <input
                   type="range"
                   className="range-input"
-                  min={0.02}
-                  max={0.18}
-                  step={0.01}
-                  value={config.frameDuration}
+                  min={isAnimatedBgMedia ? MIN_FRAME_DURATION_SEC : 0.02}
+                  max={bgSpeedSliderMax}
+                  step={isAnimatedBgMedia ? 0.001 : 0.01}
+                  disabled={isStaticBgImage || processingBg}
+                  value={Math.min(
+                    bgSpeedSliderMax,
+                    Math.max(isAnimatedBgMedia ? MIN_FRAME_DURATION_SEC : 0.02, config.frameDuration),
+                  )}
                   onChange={(e) => patch({ frameDuration: Number(e.target.value) })}
                 />
               </div>
 
               <div className="field">
                 <label className="field-label">
-                  <span>{tr(lang, 'จำนวนเฟรมที่ดึง / สร้าง', 'Pack Frame Count')}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span>{tr(lang, 'จำนวนเฟรมที่ดึง / สร้าง', 'Pack Frame Count')}</span>
+                    {isAnimatedBgMedia && isBgCountMatched && (
+                      <span className="tag tag-accent" style={{ fontSize: 10, padding: '1px 6px' }}>
+                        {tr(lang, `ตาม ${bgType.toUpperCase()}`, `Auto ${bgType.toUpperCase()}`)}
+                      </span>
+                    )}
+                    {isAnimatedBgMedia &&
+                      !isBgCountMatched &&
+                      bgSourceFileRef.current &&
+                      config.bgMediaAutoFrameCount && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                          disabled={processingBg}
+                          onClick={handleResetBgCountToFile}
+                        >
+                          <RotateCcw size={10} strokeWidth={2} />
+                          <span>{tr(lang, 'ตามไฟล์เดิม', 'Sync to File')}</span>
+                        </button>
+                      )}
+                  </span>
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
-                    {tr(lang, `${config.frameCount} เฟรม`, `${config.frameCount} frames`)}
+                    {processingBg
+                      ? tr(lang, 'กำลังปรับ...', 'Updating...')
+                      : isStaticBgImage
+                        ? tr(lang, '1 เฟรม (ภาพนิ่ง)', '1 frame (static)')
+                        : tr(lang, `${config.frameCount} เฟรม`, `${config.frameCount} frames`)}
                   </span>
                 </label>
                 <input
                   type="range"
                   className="range-input"
-                  min={6}
-                  max={24}
-                  step={2}
-                  value={config.frameCount}
-                  onChange={(e) => patch({ frameCount: Number(e.target.value) })}
+                  min={isAnimatedBgMedia ? 2 : 6}
+                  max={bgFrameSliderMax}
+                  step={isAnimatedBgMedia ? 1 : 2}
+                  disabled={
+                    isStaticBgImage ||
+                    processingBg ||
+                    (isAnimatedBgMedia && !canAdjustMediaFrameCount)
+                  }
+                  value={
+                    isStaticBgImage
+                      ? 6
+                      : Math.min(bgFrameSliderMax, Math.max(isAnimatedBgMedia ? 2 : 6, config.frameCount))
+                  }
+                  onChange={(e) => handlePackFrameCountChange(Number(e.target.value))}
                 />
+                {isAnimatedBgMedia && !bgSourceFileRef.current && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                    {tr(
+                      lang,
+                      'ใช้จำนวนเฟรมตามไฟล์ที่บันทึกไว้ (อัปโหลดวิดีโอ/GIF ใหม่หากต้องการปรับจำนวนเฟรม)',
+                      'Matched to saved media frames (re-upload Video/GIF to change frame count).',
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="field">

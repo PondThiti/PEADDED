@@ -6,14 +6,14 @@
 
 **All-in-one desktop studio for creating, editing, validating, and managing `NomeDesu_UI` Minecraft Bedrock Resource Packs on Windows.**
 
-[![Version](https://img.shields.io/badge/version-0.3.6-6366f1?style=flat-square)](https://github.com/PondThiti/PEADDED/releases/tag/0.3.6)
+[![Version](https://img.shields.io/badge/version-0.3.7-6366f1?style=flat-square)](https://github.com/PondThiti/PEADDED/releases/tag/0.3.7)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0ea5e9?style=flat-square)](https://github.com/PondThiti/PEADDED/releases/latest)
 [![Electron](https://img.shields.io/badge/Electron-React%2019%20%2B%20TypeScript-3b82f6?style=flat-square)](#tech-stack)
 [![AI-Generated](https://img.shields.io/badge/AI--Generated-~95%25-8b5cf6?style=flat-square)](#origin--ai-transparency)
 [![Origin](https://img.shields.io/badge/Made%20in-Thailand%20🇹🇭-ef4444?style=flat-square)](#origin--ai-transparency)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](package.json)
 
-[Download Latest (v0.3.6)](https://github.com/PondThiti/PEADDED/releases/latest) · [What's New in 0.3.6](#whats-new-in-036) · [Key Features](#key-features) · [Build from Source](#development--building-from-source)
+[Download Latest (v0.3.7)](https://github.com/PondThiti/PEADDED/releases/latest) · [What's New in 0.3.7](#whats-new-in-037) · [Key Features](#key-features) · [Build from Source](#development--building-from-source)
 
 </div>
 
@@ -28,7 +28,7 @@
 
 ## Download & Installation
 
-1. Go to **[Releases](https://github.com/PondThiti/PEADDED/releases/latest)** and download **`PEADDED.Setup.0.3.6.exe`** (Windows x64).
+1. Go to **[Releases](https://github.com/PondThiti/PEADDED/releases/latest)** and download **`PEADDED.Setup.0.3.7.exe`** (Windows x64).
 2. Run the installer, choose your install directory, and finish setup (creates Desktop and Start Menu shortcuts automatically).
 3. Supports installing `.mcpack` files directly into your Minecraft Bedrock `resource_packs` folder.
 
@@ -43,7 +43,7 @@
 ### 2. GUI Creator (`NomeDesu_UI Studio`)
 - **Edit all 10 Minecraft Bedrock UI screens**: `start_screen`, `play_screen`, `settings_screen`, `hud_screen`, `pause_screen`, `inventory_screen`, `chest_screen`, `chat_screen`, `death_screen`, and `progress_screen`.
 - **Drag and resize widgets with your mouse**, customize button labels, and configure destination screens for every button.
-- **Animated backgrounds & overlays**: pick built-in anime presets or upload images, GIFs, or videos (`.mp4` / `.webm`), plus **Green Screen (`#00FF00`)** chroma-key animation support.
+- **Animated backgrounds & overlays**: pick built-in anime presets or upload images, GIFs, or videos (`.mp4` / `.mov` / `.webm`) with automatic frame speed & frame count synchronization (up to **120 frames**), plus **Green Screen (`#00FF00`)** chroma-key animation support (up to **60 frames**).
 - Custom pack icon (`pack_icon.png`) support and export to `.mcpack`, folder, or direct install into Minecraft Bedrock.
 
 ### 3. Project Music Editor
@@ -74,11 +74,12 @@
 
 ---
 
-## What's New in 0.3.6
+## What's New in 0.3.7
 
-- **Wider, Cleaner Quick Launch UI**: moved the Dashboard Quick Launch panel to full width with spacious horizontal cards (2×2 on desktop, responsive single column on narrow workspaces) and removed card descriptions so only the icon and mode name are shown.
-- **English GitHub Documentation & Transparency**: migrated GitHub documentation, commits, and release notes to English with explicit **~95% AI-generated** and **Made in Thailand** disclosures.
-- **Automatic Patch Version Increment**: bumped application, installer, pack manifest metadata, and AI prompts from `0.3.5` to **`0.3.6`**.
+- **Auto-Synced Video & GIF Timing**: automatically reads native FPS, frame count, and duration from attached GIFs (`ImageDecoder` + `GIF87a`/`GIF89a` headers) and Videos (`MP4`/`MOV` `moov/stts`, `WebM` EBML `DefaultDuration`, and `requestVideoFrameCallback` fallback), syncing `Background Frame Speed` (`0.016s–2.0s`, 3-decimal precision) and `Pack Frame Count` to match original 1× playback speed.
+- **Expanded Frame Limits & Re-Sync Controls**: increased animation frame capacity from 24 to **120 frames** for Video/GIF backgrounds and **60 frames** for Green Screen (`#00FF00`) overlays, with automatic re-extraction when adjusting `Pack Frame Count` and a one-click **Sync to File** button to restore original file timing.
+- **Synchronized Live Preview & Pack Output**: unified 3-decimal `frameDuration` values across `nomedesu_config/config.json`, `nomedesu_bg_common.json`, and the live canvas preview for accurate in-game looping.
+- **Patch Version Bump**: updated application, Windows installer, pack manifest metadata, and AI prompts from `0.3.6` to **`0.3.7`**.
 
 > See all releases and changelogs on the [Releases](https://github.com/PondThiti/PEADDED/releases) page.
 

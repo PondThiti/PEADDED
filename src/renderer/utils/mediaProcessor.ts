@@ -1,6 +1,13 @@
 import { tr } from '../../shared/i18n';
 import type { AppLanguage } from '../../shared/types';
 
+export const MAX_BG_MEDIA_FRAMES = 120;
+export const MAX_OVERLAY_MEDIA_FRAMES = 60;
+export const MAX_PRESET_FRAMES = 24;
+export const MAX_VIDEO_SAMPLE_SPAN_SEC = 10;
+export const MIN_FRAME_DURATION_SEC = 0.016;
+export const MAX_FRAME_DURATION_SEC = 2.0;
+
 interface WebCodecsVideoFrame {
   close(): void;
   duration?: number | null;
@@ -9,6 +16,7 @@ interface WebCodecsVideoFrame {
 }
 
 interface WebCodecsImageDecoder {
+  completed?: Promise<void>;
   tracks: {
     ready: Promise<void>;
     selectedTrack: { frameCount: number } | null;
@@ -22,24 +30,67 @@ type WebCodecsImageDecoderCtor = new (init: {
   type: string;
 }) => WebCodecsImageDecoder;
 
+interface VideoFrameCallbackMetadata {
+  mediaTime: number;
+  presentedFrames: number;
+}
+
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (
+    cb: (now: number, metadata: VideoFrameCallbackMetadata) => void,
+  ) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
 export interface RawFrameBuffer {
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
 }
 
-interface ExtractedBgMedia {
+export interface ExtractedBgMedia {
   mediaType: 'image' | 'gif' | 'video';
   framesDataUrls: string[];
   staticDataUrl: string;
   suggestedFrameDuration: number;
+  extractedFrameCount: number;
+  sourceFrameCount: number;
+  sourceDurationSec: number;
+  sourceFps: number;
 }
 
-interface GreenScreenExtractionResult {
+export interface GreenScreenExtractionResult {
   rawFrames: RawFrameBuffer[];
   keyedDataUrls: string[];
   suggestedFrameDuration: number;
+  extractedFrameCount: number;
+  sourceFrameCount: number;
+  sourceDurationSec: number;
+  sourceFps: number;
   greenPercent: number;
+}
+
+interface DecodedAnimationResult {
+  frames: RawFrameBuffer[];
+  suggestedFrameDuration: number;
+  sourceFrameCount: number;
+  sourceDurationSec: number;
+  sourceFps: number;
+}
+
+interface ProbedVideoMeta {
+  fps: number;
+  frameCount?: number;
+  durationSec?: number;
+}
+
+function clampFrameDuration(sec: number): number {
+  const safe = Number.isFinite(sec) && sec > 0 ? sec : 0.04;
+  return Number(Math.max(MIN_FRAME_DURATION_SEC, Math.min(MAX_FRAME_DURATION_SEC, safe)).toFixed(3));
+}
+
+function round1(n: number): number {
+  return Number((Number.isFinite(n) ? n : 0).toFixed(1));
 }
 
 function getImageDecoderCtor(): WebCodecsImageDecoderCtor | null {
@@ -108,6 +159,438 @@ function drawCover(
   ctx.drawImage(source, (dstW - dw) / 2, (dstH - dh) / 2, dw, dh);
 }
 
+function readFourCC(view: DataView, offset: number): string {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  );
+}
+
+interface IsoBox {
+  type: string;
+  payloadStart: number;
+  boxEnd: number;
+}
+
+function iterIsoBoxes(view: DataView, start: number, end: number): IsoBox[] {
+  const boxes: IsoBox[] = [];
+  let offset = start;
+  while (offset + 8 <= end) {
+    let size = view.getUint32(offset);
+    const type = readFourCC(view, offset + 4);
+    let headerSize = 8;
+    if (size === 1) {
+      if (offset + 16 > end) break;
+      size = view.getUint32(offset + 8) * 4294967296 + view.getUint32(offset + 12);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (!Number.isFinite(size) || size < headerSize) break;
+    const boxEnd = Math.min(end, offset + size);
+    boxes.push({ type, payloadStart: offset + headerSize, boxEnd });
+    if (boxEnd <= offset) break;
+    offset = boxEnd;
+  }
+  return boxes;
+}
+
+async function readMp4MoovBuffer(file: File): Promise<ArrayBuffer | null> {
+  let offset = 0;
+  let hops = 0;
+  while (offset + 8 <= file.size && hops < 128) {
+    hops++;
+    const headBuf = await file.slice(offset, Math.min(file.size, offset + 16)).arrayBuffer();
+    if (headBuf.byteLength < 8) break;
+    const view = new DataView(headBuf);
+    let size = view.getUint32(0);
+    const type = readFourCC(view, 4);
+    let headerSize = 8;
+    if (size === 1) {
+      if (headBuf.byteLength < 16) break;
+      size = view.getUint32(8) * 4294967296 + view.getUint32(12);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = file.size - offset;
+    }
+    if (!Number.isFinite(size) || size < headerSize) break;
+    if (type === 'moov') {
+      const readLen = Math.min(size, 16 * 1024 * 1024);
+      return file.slice(offset, Math.min(file.size, offset + readLen)).arrayBuffer();
+    }
+    offset += size;
+  }
+  return null;
+}
+
+/**
+ * Inspect MP4 / MOV / M4V `moov` metadata to obtain exact native video FPS & frame count.
+ */
+async function probeMp4VideoMeta(file: File): Promise<ProbedVideoMeta | null> {
+  try {
+    const moovBuf = await readMp4MoovBuffer(file);
+    if (!moovBuf || moovBuf.byteLength < 16) return null;
+    const view = new DataView(moovBuf);
+    const rootBoxes = iterIsoBoxes(view, 0, moovBuf.byteLength);
+    const moov = rootBoxes.find((b) => b.type === 'moov');
+    if (!moov) return null;
+
+    for (const trak of iterIsoBoxes(view, moov.payloadStart, moov.boxEnd)) {
+      if (trak.type !== 'trak') continue;
+      const mdia = iterIsoBoxes(view, trak.payloadStart, trak.boxEnd).find((b) => b.type === 'mdia');
+      if (!mdia) continue;
+
+      let isVideo = false;
+      let timescale = 0;
+      let mdhdDuration = 0;
+      let sttsFrames = 0;
+      let sttsDelta = 0;
+      let stszFrames = 0;
+
+      for (const child of iterIsoBoxes(view, mdia.payloadStart, mdia.boxEnd)) {
+        if (child.type === 'hdlr' && child.payloadStart + 12 <= child.boxEnd) {
+          if (readFourCC(view, child.payloadStart + 8) === 'vide') {
+            isVideo = true;
+          }
+        } else if (child.type === 'mdhd' && child.payloadStart + 20 <= child.boxEnd) {
+          const version = view.getUint8(child.payloadStart);
+          if (version === 0 && child.payloadStart + 20 <= child.boxEnd) {
+            timescale = view.getUint32(child.payloadStart + 12);
+            mdhdDuration = view.getUint32(child.payloadStart + 16);
+          } else if (version === 1 && child.payloadStart + 32 <= child.boxEnd) {
+            timescale = view.getUint32(child.payloadStart + 20);
+            mdhdDuration =
+              view.getUint32(child.payloadStart + 24) * 4294967296 +
+              view.getUint32(child.payloadStart + 28);
+          }
+        } else if (child.type === 'minf') {
+          const stbl = iterIsoBoxes(view, child.payloadStart, child.boxEnd).find(
+            (b) => b.type === 'stbl',
+          );
+          if (!stbl) continue;
+          for (const tbl of iterIsoBoxes(view, stbl.payloadStart, stbl.boxEnd)) {
+            if (tbl.type === 'stts' && tbl.payloadStart + 8 <= tbl.boxEnd) {
+              const entryCount = view.getUint32(tbl.payloadStart + 4);
+              let pos = tbl.payloadStart + 8;
+              for (let i = 0; i < entryCount && pos + 8 <= tbl.boxEnd; i++, pos += 8) {
+                const count = view.getUint32(pos);
+                const delta = view.getUint32(pos + 4);
+                sttsFrames += count;
+                sttsDelta += count * delta;
+              }
+            } else if (tbl.type === 'stsz' && tbl.payloadStart + 12 <= tbl.boxEnd) {
+              stszFrames = view.getUint32(tbl.payloadStart + 8);
+            }
+          }
+        }
+      }
+
+      if (!isVideo || timescale <= 0) continue;
+
+      if (sttsFrames > 0 && sttsDelta > 0) {
+        const durationSec = sttsDelta / timescale;
+        const fps = (sttsFrames * timescale) / sttsDelta;
+        if (Number.isFinite(fps) && fps >= 0.5 && fps <= 240) {
+          return { fps, frameCount: sttsFrames, durationSec };
+        }
+      }
+
+      if (stszFrames > 0 && mdhdDuration > 0) {
+        const durationSec = mdhdDuration / timescale;
+        const fps = stszFrames / durationSec;
+        if (Number.isFinite(fps) && fps >= 0.5 && fps <= 240) {
+          return { fps, frameCount: stszFrames, durationSec };
+        }
+      }
+    }
+  } catch {
+    // fallback to other probes
+  }
+  return null;
+}
+
+function readEbmlVint(
+  bytes: Uint8Array,
+  offset: number,
+  keepMarker: boolean,
+): { value: number; length: number; unknown: boolean } | null {
+  if (offset >= bytes.length) return null;
+  const first = bytes[offset];
+  if (first === 0) return null;
+  let mask = 0x80;
+  let length = 1;
+  while (length <= 8 && (first & mask) === 0) {
+    mask >>= 1;
+    length++;
+  }
+  if (length > 8 || offset + length > bytes.length) return null;
+
+  let value = keepMarker ? first : first & ~mask;
+  let allOnes = !keepMarker && value === mask - 1;
+  for (let i = 1; i < length; i++) {
+    const b = bytes[offset + i];
+    value = value * 256 + b;
+    if (b !== 0xff) allOnes = false;
+  }
+  return { value, length, unknown: !keepMarker && allOnes };
+}
+
+function readBigEndianUint(bytes: Uint8Array, offset: number, length: number): number {
+  let v = 0;
+  for (let i = 0; i < length; i++) {
+    v = v * 256 + bytes[offset + i];
+  }
+  return v;
+}
+
+/**
+ * Inspect WebM / MKV EBML Tracks header for video track DefaultDuration (nanoseconds/frame).
+ */
+async function probeWebmVideoMeta(file: File): Promise<ProbedVideoMeta | null> {
+  try {
+    const buf = await file.slice(0, Math.min(file.size, 256 * 1024)).arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (
+      bytes.length < 16 ||
+      bytes[0] !== 0x1a ||
+      bytes[1] !== 0x45 ||
+      bytes[2] !== 0xdf ||
+      bytes[3] !== 0xa3
+    ) {
+      return null;
+    }
+
+    const walk = (start: number, end: number, insideTracks = false): number | null => {
+      let pos = start;
+      while (pos < end) {
+        const id = readEbmlVint(bytes, pos, true);
+        if (!id) break;
+        pos += id.length;
+        const size = readEbmlVint(bytes, pos, false);
+        if (!size) break;
+        pos += size.length;
+        const elemEnd = size.unknown ? end : Math.min(end, pos + size.value);
+        if (elemEnd < pos) break;
+
+        if (id.value === 0x18538067) {
+          // Segment
+          const found = walk(pos, elemEnd, false);
+          if (found !== null) return found;
+        } else if (id.value === 0x1654ae6b) {
+          // Tracks
+          const found = walk(pos, elemEnd, true);
+          if (found !== null) return found;
+        } else if (insideTracks && id.value === 0xae) {
+          // TrackEntry
+          let tPos = pos;
+          let trackType = 0;
+          let defaultDurationNs = 0;
+          while (tPos < elemEnd) {
+            const tid = readEbmlVint(bytes, tPos, true);
+            if (!tid) break;
+            tPos += tid.length;
+            const tsize = readEbmlVint(bytes, tPos, false);
+            if (!tsize) break;
+            tPos += tsize.length;
+            const tEnd = tsize.unknown ? elemEnd : Math.min(elemEnd, tPos + tsize.value);
+            if (tEnd < tPos) break;
+            if (tid.value === 0x83 && tEnd - tPos <= 4) {
+              trackType = readBigEndianUint(bytes, tPos, tEnd - tPos);
+            } else if (tid.value === 0x23e383 && tEnd - tPos <= 8) {
+              defaultDurationNs = readBigEndianUint(bytes, tPos, tEnd - tPos);
+            }
+            tPos = tEnd;
+          }
+          if (
+            trackType === 1 &&
+            defaultDurationNs >= 4_000_000 &&
+            defaultDurationNs <= 2_000_000_000
+          ) {
+            return 1_000_000_000 / defaultDurationNs;
+          }
+        }
+        pos = elemEnd;
+      }
+      return null;
+    };
+
+    const fps = walk(0, bytes.length);
+    if (fps && Number.isFinite(fps) && fps >= 0.5 && fps <= 240) {
+      return { fps };
+    }
+  } catch {
+    // ignore and fallback
+  }
+  return null;
+}
+
+/**
+ * Runtime fallback to measure FPS of videos lacking container timing metadata (e.g. WebM/OGV).
+ */
+async function probeVideoFpsViaPlayback(video: HTMLVideoElement): Promise<number | null> {
+  const v = video as VideoWithFrameCallback;
+  if (typeof v.requestVideoFrameCallback !== 'function' || !document.body) {
+    return null;
+  }
+
+  const wrapper = document.createElement('div');
+  wrapper.style.position = 'fixed';
+  wrapper.style.left = '-9999px';
+  wrapper.style.top = '-9999px';
+  wrapper.style.width = '2px';
+  wrapper.style.height = '2px';
+  wrapper.style.opacity = '0';
+  wrapper.style.pointerEvents = 'none';
+  wrapper.style.overflow = 'hidden';
+  wrapper.appendChild(video);
+  document.body.appendChild(wrapper);
+
+  let handle = 0;
+  try {
+    const mediaTimes: number[] = [];
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        if (handle && typeof v.cancelVideoFrameCallback === 'function') {
+          try {
+            v.cancelVideoFrameCallback(handle);
+          } catch {
+            // ignore
+          }
+        }
+        resolve();
+      };
+
+      const timer = window.setTimeout(finish, 550);
+      const onFrame = (_now: number, meta: VideoFrameCallbackMetadata) => {
+        if (done) return;
+        if (
+          mediaTimes.length === 0 ||
+          meta.mediaTime > mediaTimes[mediaTimes.length - 1] + 0.001
+        ) {
+          mediaTimes.push(meta.mediaTime);
+        }
+        if (mediaTimes.length >= 7) {
+          finish();
+          return;
+        }
+        handle = v.requestVideoFrameCallback!(onFrame);
+      };
+
+      handle = v.requestVideoFrameCallback!(onFrame);
+      try {
+        video.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => finish());
+      }
+    });
+
+    const deltas: number[] = [];
+    for (let i = 1; i < mediaTimes.length; i++) {
+      const dt = mediaTimes[i] - mediaTimes[i - 1];
+      if (dt >= 0.004 && dt <= 1.0) deltas.push(dt);
+    }
+    if (deltas.length >= 2) {
+      deltas.sort((a, b) => a - b);
+      const median = deltas[Math.floor(deltas.length / 2)];
+      const fps = 1 / median;
+      if (Number.isFinite(fps) && fps >= 1 && fps <= 120) {
+        return fps;
+      }
+    }
+  } catch {
+    // ignore
+  } finally {
+    try {
+      video.pause();
+    } catch {
+      // ignore
+    }
+    if (wrapper.parentNode) {
+      wrapper.parentNode.removeChild(wrapper);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Parse GIF87a/GIF89a blocks directly to obtain exact frame count and total loop duration.
+ */
+function probeGifHeaderMeta(bytes: Uint8Array): { frameCount: number; totalDurationSec: number } {
+  if (bytes.length < 14 || bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) {
+    return { frameCount: 0, totalDurationSec: 0 };
+  }
+
+  const packed = bytes[10];
+  let pos = 13;
+  if (packed & 0x80) {
+    pos += 3 * (1 << ((packed & 0x07) + 1));
+  }
+
+  let frameCount = 0;
+  let totalDurationSec = 0;
+  let pendingDelaySec: number | null = null;
+
+  const skipSubBlocks = () => {
+    while (pos < bytes.length) {
+      const len = bytes[pos++];
+      if (len === 0) break;
+      pos += len;
+    }
+  };
+
+  while (pos < bytes.length) {
+    const marker = bytes[pos++];
+    if (marker === 0x3b) break; // Trailer
+    if (marker === 0x21) {
+      if (pos >= bytes.length) break;
+      const label = bytes[pos++];
+      if (label === 0xf9) {
+        // Graphic Control Extension
+        if (pos >= bytes.length) break;
+        const blockSize = bytes[pos++];
+        if (blockSize >= 4 && pos + blockSize <= bytes.length) {
+          const delayCs = bytes[pos + 1] | (bytes[pos + 2] << 8);
+          // Match standard Chromium/HTML GIF timing: delays <= 10ms normalize to 100ms
+          pendingDelaySec = delayCs <= 1 ? 0.1 : delayCs * 0.01;
+        }
+        pos += blockSize;
+        skipSubBlocks();
+      } else {
+        skipSubBlocks();
+      }
+    } else if (marker === 0x2c) {
+      // Image Descriptor
+      if (pos + 9 > bytes.length) break;
+      frameCount++;
+      totalDurationSec += pendingDelaySec ?? 0.1;
+      pendingDelaySec = null;
+      const imgPacked = bytes[pos + 8];
+      pos += 9;
+      if (imgPacked & 0x80) {
+        pos += 3 * (1 << ((imgPacked & 0x07) + 1));
+      }
+      if (pos >= bytes.length) break;
+      pos++; // LZW minimum code size
+      skipSubBlocks();
+    } else {
+      break;
+    }
+  }
+
+  return { frameCount, totalDurationSec };
+}
+
 /**
  * Center-crop any image file to a crisp 256x256 PNG data URL suitable for Minecraft pack_icon.png.
  */
@@ -130,12 +613,15 @@ export async function normalizePackIconFile(file: File, lang: AppLanguage): Prom
 
 async function decodeVideoFrames(
   file: File,
-  targetFrames: number,
+  maxFrames: number,
   maxW: number,
   maxH: number,
   coverToTarget: boolean,
   lang: AppLanguage,
-): Promise<{ frames: RawFrameBuffer[]; suggestedFrameDuration: number }> {
+  overrideFrameCount?: number,
+): Promise<DecodedAnimationResult> {
+  const containerMeta = (await probeMp4VideoMeta(file)) || (await probeWebmVideoMeta(file));
+
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.muted = true;
@@ -167,13 +653,35 @@ async function decodeVideoFrames(
       };
     });
 
-    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+    const duration =
+      Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : containerMeta?.durationSec || 1;
     const srcW = video.videoWidth || maxW;
     const srcH = video.videoHeight || maxH;
     const outDims = coverToTarget ? { width: maxW, height: maxH } : fitDimensions(srcW, srcH, maxW, maxH);
 
-    const sampleSpan = Math.min(duration, 10);
-    const count = Math.max(4, Math.min(24, targetFrames));
+    let detectedFps = containerMeta?.fps || 0;
+    if (!detectedFps) {
+      detectedFps = (await probeVideoFpsViaPlayback(video)) || 15;
+    }
+
+    const sampleSpan = Math.min(duration, MAX_VIDEO_SAMPLE_SPAN_SEC);
+    const nativeFramesInFullVideo =
+      containerMeta?.frameCount && containerMeta.frameCount >= 2
+        ? containerMeta.frameCount
+        : Math.max(2, Math.round(duration * detectedFps));
+    const nativeFramesInSpan =
+      duration <= MAX_VIDEO_SAMPLE_SPAN_SEC + 0.05
+        ? nativeFramesInFullVideo
+        : Math.max(2, Math.round(sampleSpan * detectedFps));
+
+    const autoCount = Math.max(2, Math.min(maxFrames, nativeFramesInSpan));
+    const count =
+      typeof overrideFrameCount === 'number' && Number.isFinite(overrideFrameCount)
+        ? Math.max(2, Math.min(maxFrames, Math.round(overrideFrameCount)))
+        : autoCount;
+
     const canvas = document.createElement('canvas');
     canvas.width = outDims.width;
     canvas.height = outDims.height;
@@ -181,8 +689,9 @@ async function decodeVideoFrames(
     if (!ctx) throw new Error('Canvas unavailable');
 
     const frames: RawFrameBuffer[] = [];
+    const maxSeekTime = Math.max(0, duration - 0.005);
     for (let i = 0; i < count; i++) {
-      const t = Math.min(Math.max(0, duration - 0.04), (i / count) * sampleSpan);
+      const t = Math.min(maxSeekTime, (i / count) * sampleSpan);
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
@@ -217,9 +726,15 @@ async function decodeVideoFrames(
       });
     }
 
-    const interval = sampleSpan / count;
-    const suggestedFrameDuration = Number(Math.max(0.03, Math.min(0.18, interval)).toFixed(2));
-    return { frames, suggestedFrameDuration };
+    const interval = sampleSpan / Math.max(1, frames.length);
+    const suggestedFrameDuration = clampFrameDuration(interval);
+    return {
+      frames,
+      suggestedFrameDuration,
+      sourceFrameCount: nativeFramesInFullVideo,
+      sourceDurationSec: round1(duration),
+      sourceFps: round1(detectedFps),
+    };
   } finally {
     video.pause();
     video.removeAttribute('src');
@@ -230,22 +745,35 @@ async function decodeVideoFrames(
 
 async function decodeGifFrames(
   file: File,
-  targetFrames: number,
+  maxFrames: number,
   maxW: number,
   maxH: number,
   coverToTarget: boolean,
-): Promise<{ frames: RawFrameBuffer[]; suggestedFrameDuration: number }> {
+  overrideFrameCount?: number,
+): Promise<DecodedAnimationResult> {
+  const bytes = await file.arrayBuffer();
+  const headerMeta = probeGifHeaderMeta(new Uint8Array(bytes));
   const DecoderCtor = getImageDecoderCtor();
+
   if (DecoderCtor) {
     try {
-      const bytes = await file.arrayBuffer();
       const decoder = new DecoderCtor({ data: bytes, type: 'image/gif' });
       try {
         await decoder.tracks.ready;
-        const total = decoder.tracks.selectedTrack?.frameCount || 1;
-        const desired = Math.min(total, Math.max(2, Math.min(24, targetFrames)));
+        if (decoder.completed) {
+          await decoder.completed;
+        }
+        const total = decoder.tracks.selectedTrack?.frameCount || headerMeta.frameCount || 1;
+        const autoDesired = total <= 1 ? 1 : Math.min(total, maxFrames);
+        const desired =
+          total <= 1
+            ? 1
+            : typeof overrideFrameCount === 'number' && Number.isFinite(overrideFrameCount)
+              ? Math.max(2, Math.min(total, Math.min(maxFrames, Math.round(overrideFrameCount))))
+              : autoDesired;
+
         const frames: RawFrameBuffer[] = [];
-        let durationSumSec = 0;
+        let decodedDurationSumSec = 0;
 
         const canvas = document.createElement('canvas');
         let ctx: CanvasRenderingContext2D | null = null;
@@ -283,9 +811,9 @@ async function decodeGifFrames(
               });
             }
             if (typeof image.duration === 'number' && image.duration > 0) {
-              durationSumSec += image.duration / 1_000_000;
+              decodedDurationSumSec += image.duration / 1_000_000;
             } else {
-              durationSumSec += 0.08;
+              decodedDurationSumSec += 0.1;
             }
           } finally {
             image.close();
@@ -293,11 +821,22 @@ async function decodeGifFrames(
         }
 
         if (frames.length > 0) {
-          const stepScale = total / frames.length;
-          const avg = (durationSumSec / frames.length) * stepScale;
+          const totalDurationSec =
+            total === frames.length
+              ? decodedDurationSumSec
+              : headerMeta.totalDurationSec > 0
+                ? headerMeta.totalDurationSec
+                : (decodedDurationSumSec / frames.length) * total;
+
+          const avgExtractedDur = totalDurationSec / frames.length;
+          const nativeFps = totalDurationSec > 0 ? total / totalDurationSec : 10;
+
           return {
             frames,
-            suggestedFrameDuration: Number(Math.max(0.03, Math.min(0.18, avg)).toFixed(2)),
+            suggestedFrameDuration: clampFrameDuration(avgExtractedDur),
+            sourceFrameCount: total,
+            sourceDurationSec: round1(totalDurationSec),
+            sourceFps: round1(nativeFps),
           };
         }
       } finally {
@@ -325,9 +864,19 @@ async function decodeGifFrames(
       ctx.drawImage(img, 0, 0, dims.width, dims.height);
     }
     const imgData = ctx.getImageData(0, 0, dims.width, dims.height);
+    const fallbackFps =
+      headerMeta.frameCount > 0 && headerMeta.totalDurationSec > 0
+        ? headerMeta.frameCount / headerMeta.totalDurationSec
+        : 0;
     return {
       frames: [{ width: dims.width, height: dims.height, rgba: new Uint8ClampedArray(imgData.data) }],
-      suggestedFrameDuration: 0.06,
+      suggestedFrameDuration:
+        headerMeta.frameCount > 0 && headerMeta.totalDurationSec > 0
+          ? clampFrameDuration(headerMeta.totalDurationSec / headerMeta.frameCount)
+          : 0.06,
+      sourceFrameCount: Math.max(1, headerMeta.frameCount),
+      sourceDurationSec: round1(headerMeta.totalDurationSec),
+      sourceFps: round1(fallbackFps),
     };
   } finally {
     URL.revokeObjectURL(url);
@@ -388,46 +937,57 @@ function detectFileKind(file: File): 'video' | 'gif' | 'image' {
 
 /**
  * Extract background frames from Video (.mp4/.webm/.mov), GIF (.gif), or static image (.png/.jpg/.webp).
+ * When `overrideFrameCount` is omitted, frame count and frame speed automatically match the source Video/GIF.
  */
 export async function extractBackgroundMedia(
   file: File,
-  targetFrames: number,
   lang: AppLanguage,
+  overrideFrameCount?: number,
 ): Promise<ExtractedBgMedia> {
   const kind = detectFileKind(file);
 
   if (kind === 'video') {
-    const { frames, suggestedFrameDuration } = await decodeVideoFrames(
+    const res = await decodeVideoFrames(
       file,
-      targetFrames,
+      MAX_BG_MEDIA_FRAMES,
       480,
       270,
       true,
       lang,
+      overrideFrameCount,
     );
-    const urls = frames.map(rawFrameToPngDataUrl).filter(Boolean);
+    const urls = res.frames.map(rawFrameToPngDataUrl).filter(Boolean);
     return {
-      mediaType: 'video',
+      mediaType: urls.length > 1 ? 'video' : 'image',
       framesDataUrls: urls,
       staticDataUrl: urls[0] || '',
-      suggestedFrameDuration,
+      suggestedFrameDuration: res.suggestedFrameDuration,
+      extractedFrameCount: urls.length,
+      sourceFrameCount: res.sourceFrameCount,
+      sourceDurationSec: res.sourceDurationSec,
+      sourceFps: res.sourceFps,
     };
   }
 
   if (kind === 'gif') {
-    const { frames, suggestedFrameDuration } = await decodeGifFrames(
+    const res = await decodeGifFrames(
       file,
-      targetFrames,
+      MAX_BG_MEDIA_FRAMES,
       480,
       270,
       true,
+      overrideFrameCount,
     );
-    const urls = frames.map(rawFrameToPngDataUrl).filter(Boolean);
+    const urls = res.frames.map(rawFrameToPngDataUrl).filter(Boolean);
     return {
       mediaType: urls.length > 1 ? 'gif' : 'image',
       framesDataUrls: urls,
       staticDataUrl: urls[0] || '',
-      suggestedFrameDuration,
+      suggestedFrameDuration: res.suggestedFrameDuration,
+      extractedFrameCount: urls.length,
+      sourceFrameCount: res.sourceFrameCount,
+      sourceDurationSec: res.sourceDurationSec,
+      sourceFps: res.sourceFps,
     };
   }
 
@@ -438,6 +998,10 @@ export async function extractBackgroundMedia(
     framesDataUrls: [url],
     staticDataUrl: url,
     suggestedFrameDuration: 0.04,
+    extractedFrameCount: 1,
+    sourceFrameCount: 1,
+    sourceDurationSec: 0,
+    sourceFps: 0,
   };
 }
 
@@ -570,27 +1134,51 @@ export function rekeyGreenScreenFrames(
 
 /**
  * Decode custom animation (Video / GIF / Image), strictly verify it has a Green Screen background,
- * and produce transparent chroma-keyed RGBA PNG frames.
+ * and produce transparent chroma-keyed RGBA PNG frames matched to the source Video/GIF.
  */
 export async function extractAndValidateGreenScreen(
   file: File,
-  targetFrames: number,
   threshold: number,
   smoothness: number,
   lang: AppLanguage,
+  overrideFrameCount?: number,
 ): Promise<GreenScreenExtractionResult> {
   const kind = detectFileKind(file);
   let rawFrames: RawFrameBuffer[] = [];
   let suggestedFrameDuration = 0.05;
+  let sourceFrameCount = 1;
+  let sourceDurationSec = 0;
+  let sourceFps = 0;
 
   if (kind === 'video') {
-    const res = await decodeVideoFrames(file, targetFrames, 480, 270, false, lang);
+    const res = await decodeVideoFrames(
+      file,
+      MAX_OVERLAY_MEDIA_FRAMES,
+      480,
+      270,
+      false,
+      lang,
+      overrideFrameCount,
+    );
     rawFrames = res.frames;
     suggestedFrameDuration = res.suggestedFrameDuration;
+    sourceFrameCount = res.sourceFrameCount;
+    sourceDurationSec = res.sourceDurationSec;
+    sourceFps = res.sourceFps;
   } else if (kind === 'gif') {
-    const res = await decodeGifFrames(file, targetFrames, 480, 270, false);
+    const res = await decodeGifFrames(
+      file,
+      MAX_OVERLAY_MEDIA_FRAMES,
+      480,
+      270,
+      false,
+      overrideFrameCount,
+    );
     rawFrames = res.frames;
     suggestedFrameDuration = res.suggestedFrameDuration;
+    sourceFrameCount = res.sourceFrameCount;
+    sourceDurationSec = res.sourceDurationSec;
+    sourceFps = res.sourceFps;
   } else {
     const single = await decodeStaticImageFrame(file, 480, 270, false);
     rawFrames = [single];
@@ -613,6 +1201,10 @@ export async function extractAndValidateGreenScreen(
     rawFrames,
     keyedDataUrls,
     suggestedFrameDuration,
+    extractedFrameCount: keyedDataUrls.length,
+    sourceFrameCount,
+    sourceDurationSec,
+    sourceFps,
     greenPercent: check.greenPercent,
   };
 }

@@ -212,7 +212,11 @@ export function NomeDesuLivePreview({
           const img = bgImages[frameIdx];
           ctx.fillStyle = '#0e1117';
           ctx.fillRect(0, 0, width, height);
-          drawFitted(ctx, img, width, height, 'cover');
+          if (img && img.complete && img.naturalWidth > 0) {
+            drawFitted(ctx, img, width, height, 'cover');
+          } else if (customImg && customImg.complete && customImg.naturalWidth > 0) {
+            drawFitted(ctx, customImg, width, height, 'cover');
+          }
         } else if (customImg && customImg.complete && customImg.naturalWidth > 0) {
           drawFitted(ctx, customImg, width, height, 'cover');
         } else {
@@ -256,7 +260,7 @@ export function NomeDesuLivePreview({
 
         // Custom Green Screen chroma-keyed transparent animation overlay
         if (config.customAnimEnabled && overlayImages.length > 0) {
-          const ovDur = Math.max(0.02, config.customAnimFrameDuration || 0.05);
+          const ovDur = Math.max(0.015, config.customAnimFrameDuration || 0.05);
           const ovIdx = Math.floor(elapsedSec / ovDur) % overlayImages.length;
           const ovImg = overlayImages[ovIdx];
           drawFitted(
