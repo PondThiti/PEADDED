@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Disc3,
   FolderKanban,
   FolderOpen,
   ImagePlus,
   Layers,
+  Loader2,
   Music,
   Package,
   PackagePlus,
@@ -25,6 +27,11 @@ import type {
 import { formatRelativeTime } from '../../renderer/utils/format';
 import { normalizePackIconFile } from '../../renderer/utils/mediaProcessor';
 
+type DeleteTarget =
+  | { kind: 'project'; project: ProjectRecord }
+  | { kind: 'mcpe_music'; music: McpeMusicState }
+  | { kind: 'installed_pack'; pack: InstalledPackEntry };
+
 interface ProjectsModeProps {
   lang: AppLanguage;
   projects: ProjectRecord[];
@@ -35,6 +42,7 @@ interface ProjectsModeProps {
   onCreateNewGui: () => void;
   onOpenMcpeMusic: () => void;
   onScanExternalDir: (dirPath: string, name: string) => void;
+  onPathDeleted?: (dirPath: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -48,11 +56,15 @@ export function ProjectsMode({
   onCreateNewGui,
   onOpenMcpeMusic,
   onScanExternalDir,
+  onPathDeleted,
   onToast,
 }: ProjectsModeProps) {
   const [installedPacks, setInstalledPacks] = useState<InstalledPackEntry[]>([]);
   const [mcpeMusic, setMcpeMusic] = useState<McpeMusicState | null>(null);
   const [loadingInstalled, setLoadingInstalled] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deletePermanent, setDeletePermanent] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const loadInstalled = async () => {
     setLoadingInstalled(true);
@@ -71,6 +83,17 @@ export function ProjectsMode({
   useEffect(() => {
     void loadInstalled();
   }, [resourcePacksDir]);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) {
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteTarget, deleting]);
 
   const handleImport = async () => {
     try {
@@ -109,10 +132,80 @@ export function ProjectsMode({
     }
   };
 
-  const handleDelete = async (project: ProjectRecord) => {
-    const state = await window.peadded.deleteProject(project.id);
-    onStateRefresh(state);
-    onToast(tr(lang, `ลบโปรเจกต์ "${project.name}" แล้ว`, `Deleted project "${project.name}"`));
+  const openDeleteModal = (target: DeleteTarget) => {
+    setDeleteTarget(target);
+    setDeletePermanent(false);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.kind === 'project') {
+        const proj = deleteTarget.project;
+        const state = await window.peadded.deleteProject(proj.id, deletePermanent);
+        onStateRefresh(state);
+        onPathDeleted?.(proj.dirPath);
+        onToast(
+          deletePermanent
+            ? tr(
+                lang,
+                `ลบโปรเจกต์ "${proj.name}" ถาวรแล้ว`,
+                `Permanently deleted project "${proj.name}"`,
+              )
+            : tr(
+                lang,
+                `ย้ายโปรเจกต์ "${proj.name}" ไปที่ถังขยะแล้ว`,
+                `Moved project "${proj.name}" to Recycle Bin`,
+              ),
+        );
+      } else if (deleteTarget.kind === 'mcpe_music') {
+        const musicName = deleteTarget.music.packName;
+        const installedPath = deleteTarget.music.installedPath;
+        const res = await window.peadded.deleteMcpeMusicProject(deletePermanent);
+        setMcpeMusic(res.musicState);
+        onStateRefresh(res.state);
+        if (installedPath) onPathDeleted?.(installedPath);
+        await loadInstalled();
+        onToast(
+          deletePermanent
+            ? tr(
+                lang,
+                `ลบโปรเจกต์ "${musicName}" ถาวรแล้ว`,
+                `Permanently deleted "${musicName}"`,
+              )
+            : tr(
+                lang,
+                `ย้ายไฟล์ "${musicName}" ไปที่ถังขยะแล้ว`,
+                `Moved "${musicName}" files to Recycle Bin`,
+              ),
+        );
+      } else {
+        const pack = deleteTarget.pack;
+        const res = await window.peadded.deleteInstalledPack(pack.dirPath, deletePermanent);
+        onStateRefresh(res.state);
+        onPathDeleted?.(pack.dirPath);
+        await loadInstalled();
+        onToast(
+          deletePermanent
+            ? tr(
+                lang,
+                `ลบ Addon "${pack.name}" ถาวรแล้ว`,
+                `Permanently deleted addon "${pack.name}"`,
+              )
+            : tr(
+                lang,
+                `ย้าย Addon "${pack.name}" ไปที่ถังขยะแล้ว`,
+                `Moved addon "${pack.name}" to Recycle Bin`,
+              ),
+        );
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'ลบไม่สำเร็จ', 'Delete failed'));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleChangeProjectIcon = async (project: ProjectRecord, file?: File) => {
@@ -143,6 +236,8 @@ export function ProjectsMode({
     }
   };
 
+  const showMcpeMusicRow = Boolean(mcpeMusic && !mcpeMusic.hiddenInProjects);
+
   return (
     <div className="page-wrap">
       <div className="page-header">
@@ -151,8 +246,8 @@ export function ProjectsMode({
           <p className="page-sub">
             {tr(
               lang,
-              'จัดการโปรเจกต์ GUI และเพลง พร้อมตั้งรูปหน้าปกของแต่ละโปรเจกต์ และดูรูป Addon ทั้งหมดใน Minecraft',
-              'Manage GUI & Music projects with custom cover images, and browse installed Minecraft addons with icons.',
+              'จัดการโปรเจกต์ GUI และเพลง ตั้งรูปหน้าปก และจัดการหรือลบ Addon ใน Minecraft ได้โดยตรง',
+              'Manage GUI & Music projects with custom cover images, and inspect or delete installed Minecraft addons.',
             )}
           </p>
         </div>
@@ -179,15 +274,15 @@ export function ProjectsMode({
           <h2 className="card-title">
             {tr(
               lang,
-              `โปรเจกต์ใน PEADDED (${projects.length + (mcpeMusic ? 1 : 0)})`,
-              `PEADDED Projects (${projects.length + (mcpeMusic ? 1 : 0)})`,
+              `โปรเจกต์ใน PEADDED (${projects.length + (showMcpeMusicRow ? 1 : 0)})`,
+              `PEADDED Projects (${projects.length + (showMcpeMusicRow ? 1 : 0)})`,
             )}
           </h2>
         </div>
 
         <div className="activity-list">
           {/* MCPE Music Studio Project Row */}
-          {mcpeMusic && (
+          {showMcpeMusicRow && mcpeMusic && (
             <div
               className="activity-row"
               style={{ alignItems: 'center', flexWrap: 'wrap', gap: 12 }}
@@ -244,6 +339,14 @@ export function ProjectsMode({
                 <button type="button" className="btn btn-sm" onClick={onOpenMcpeMusic}>
                   <Disc3 size={13} strokeWidth={1.75} />
                   <span>{tr(lang, 'เปิดสตูดิโอเพลง', 'Open Music Studio')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={() => openDeleteModal({ kind: 'mcpe_music', music: mcpeMusic })}
+                  title={tr(lang, 'ลบโปรเจกต์เพลง MCPE', 'Delete MCPE Music project')}
+                >
+                  <Trash2 size={13} strokeWidth={1.75} />
                 </button>
               </div>
             </div>
@@ -382,7 +485,7 @@ export function ProjectsMode({
                     <button
                       type="button"
                       className="btn btn-sm btn-danger"
-                      onClick={() => void handleDelete(p)}
+                      onClick={() => openDeleteModal({ kind: 'project', project: p })}
                       title={tr(lang, 'ลบโปรเจกต์', 'Delete project')}
                     >
                       <Trash2 size={13} strokeWidth={1.75} />
@@ -441,7 +544,7 @@ export function ProjectsMode({
           </div>
         ) : (
           <div className="addon-grid">
-            {installedPacks.slice(0, 30).map((pack) => (
+            {installedPacks.map((pack) => (
               <div key={pack.dirPath} className="addon-card">
                 <div className="pack-thumb">
                   {pack.iconDataUrl ? (
@@ -508,6 +611,14 @@ export function ProjectsMode({
                     >
                       <FolderOpen size={13} strokeWidth={1.75} />
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() => openDeleteModal({ kind: 'installed_pack', pack })}
+                      title={tr(lang, 'ลบ Addon ออกจาก Minecraft', 'Delete addon from Minecraft')}
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -515,6 +626,169 @@ export function ProjectsMode({
           </div>
         )}
       </section>
+
+      {deleteTarget && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+              <div className={`delete-modal-icon ${deletePermanent ? 'permanent' : ''}`}>
+                {deletePermanent ? (
+                  <AlertTriangle size={20} strokeWidth={1.9} />
+                ) : (
+                  <Trash2 size={20} strokeWidth={1.9} />
+                )}
+              </div>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+                  {tr(lang, 'ยืนยันการลบรายการนี้', 'Confirm Deletion')}
+                </h3>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '4px 0 0' }}>
+                  {tr(
+                    lang,
+                    'เลือกว่าจะย้ายไปถังขยะ (กู้คืนได้) หรือลบถาวรออกจากเครื่องทันที',
+                    'Choose whether to move to Recycle Bin (recoverable) or delete permanently.',
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="delete-target-box">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600 }}>
+                  {deleteTarget.kind === 'project'
+                    ? deleteTarget.project.name
+                    : deleteTarget.kind === 'mcpe_music'
+                      ? deleteTarget.music.packName
+                      : deleteTarget.pack.name}
+                </span>
+                <span className="tag tag-neutral">
+                  {deleteTarget.kind === 'project'
+                    ? tr(lang, 'โปรเจกต์ GUI', 'GUI Project')
+                    : deleteTarget.kind === 'mcpe_music'
+                      ? tr(lang, 'โปรเจกต์เพลง MCPE', 'MCPE Music')
+                      : deleteTarget.pack.packType === 'resource'
+                        ? tr(lang, 'Addon แพ็กทรัพยากร', 'Resource Addon')
+                        : tr(lang, 'Addon แพ็กพฤติกรรม', 'Behavior Addon')}
+                </span>
+              </div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--text-muted)',
+                  fontFamily: 'var(--font-mono)',
+                  wordBreak: 'break-all',
+                  marginTop: 4,
+                }}
+              >
+                {deleteTarget.kind === 'project'
+                  ? deleteTarget.project.dirPath
+                  : deleteTarget.kind === 'installed_pack'
+                    ? deleteTarget.pack.dirPath
+                    : deleteTarget.music.installedPath
+                      ? tr(
+                          lang,
+                          `รวมแพ็กที่ติดตั้งในเกม: ${deleteTarget.music.installedPath}`,
+                          `Includes installed pack: ${deleteTarget.music.installedPath}`,
+                        )
+                      : tr(
+                          lang,
+                          `ข้อมูลสตูดิโอเพลง (${deleteTarget.music.replacements.length} เพลง)`,
+                          `Music studio pack (${deleteTarget.music.replacements.length} tracks)`,
+                        )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label className={`delete-mode-option ${!deletePermanent ? 'active' : ''}`}>
+                <input
+                  type="radio"
+                  name="peadded-delete-mode"
+                  checked={!deletePermanent}
+                  disabled={deleting}
+                  onChange={() => setDeletePermanent(false)}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {tr(lang, 'ย้ายไปถังขยะ (ไม่ลบถาวร)', 'Move to Recycle Bin (Non-permanent)')}
+                  </span>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    {deleteTarget.kind === 'installed_pack'
+                      ? tr(
+                          lang,
+                          'ถอด Addon ออกจาก Minecraft และย้ายโฟลเดอร์ไปไว้ในถังขยะ Windows สามารถกู้คืนภายหลังได้',
+                          'Removes addon from Minecraft and moves the folder to Windows Recycle Bin so you can restore it later.',
+                        )
+                      : tr(
+                          lang,
+                          'ลบออกจากรายการและย้ายโฟลเดอร์ไปไว้ในถังขยะ Windows สามารถกู้คืนภายหลังได้',
+                          'Removes from the list and moves the folder to Windows Recycle Bin so you can restore it later.',
+                        )}
+                  </span>
+                </div>
+              </label>
+
+              <label className={`delete-mode-option danger ${deletePermanent ? 'active' : ''}`}>
+                <input
+                  type="radio"
+                  name="peadded-delete-mode"
+                  checked={deletePermanent}
+                  disabled={deleting}
+                  onChange={() => setDeletePermanent(true)}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {tr(lang, 'ลบถาวร (Permanent Delete)', 'Delete Permanently')}
+                  </span>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    {tr(
+                      lang,
+                      'ลบโฟลเดอร์และไฟล์ทั้งหมดออกจากเครื่องทันที ไม่สามารถกู้คืนจากถังขยะได้',
+                      'Permanently deletes the folder and all files immediately. Cannot be recovered from Recycle Bin.',
+                    )}
+                  </span>
+                </div>
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                {tr(lang, 'ยกเลิก', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                className={`btn ${deletePermanent ? 'btn-danger-solid' : 'btn-danger'}`}
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleting ? (
+                  <Loader2 size={14} strokeWidth={1.75} className="spin" />
+                ) : deletePermanent ? (
+                  <AlertTriangle size={14} strokeWidth={1.85} />
+                ) : (
+                  <Trash2 size={14} strokeWidth={1.75} />
+                )}
+                <span>
+                  {deletePermanent
+                    ? tr(lang, 'ลบถาวรทันที', 'Delete Permanently')
+                    : tr(lang, 'ย้ายไปถังขยะ', 'Move to Recycle Bin')}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

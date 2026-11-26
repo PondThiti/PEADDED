@@ -66,37 +66,23 @@ export interface AiChatPanelProps {
   onClearMessages: () => void;
 }
 
-const API_PRESETS: Array<{ label: string; baseUrl: string; model: string }> = [
+const API_PRESETS: Array<{ label: string; baseUrl: string }> = [
   {
     label: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-2.5-flash',
   },
   {
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
   },
   {
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'google/gemini-2.5-flash',
   },
   {
     label: 'Ollama',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'llama3.2',
   },
-];
-
-const API_POPULAR_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gpt-4o-mini',
-  'gpt-4.1',
-  'o4-mini',
-  'claude-sonnet-4-5',
-  'llama3.2',
 ];
 
 const FALLBACK_AGY_MODELS: AIModelOption[] = [
@@ -528,11 +514,6 @@ export function AiChatPanel({
         : config.antigravity.effort || ''
       : config.api.effort || '';
 
-  const apiServerModels =
-    activeProvider === 'api' && activeStatus?.models && activeStatus.models.length > 0
-      ? activeStatus.models
-      : [];
-
   const savePendingApiEditsIfNeeded = async () => {
     const dirty =
       apiKeyInput.trim().length > 0 ||
@@ -568,24 +549,26 @@ export function AiChatPanel({
     await onTestConnection(activeProvider);
   };
 
-  const handleChangeModelQuick = async (nextModel: string) => {
-    if (activeProvider === 'antigravity') {
-      const nextMeta = agyModels.find((m) => m.id === nextModel);
-      let nextEffort: AIEffortLevel = config.antigravity.effort || '';
-      if (nextMeta && Array.isArray(nextMeta.efforts)) {
-        if (nextMeta.efforts.length === 0) {
-          nextEffort = '';
-        } else if (nextEffort && !nextMeta.efforts.includes(nextEffort)) {
-          nextEffort = nextMeta.efforts[nextMeta.efforts.length - 1] || '';
-        }
-      }
-      await onUpdateConfig({
-        antigravity: { model: nextModel, effort: nextEffort },
-      });
-    } else {
-      setModelInput(nextModel);
-      await onUpdateConfig({ api: { model: nextModel } });
+  const handleSendClick = async (overridePrompt?: string) => {
+    if (activeProvider === 'api') {
+      await savePendingApiEditsIfNeeded();
     }
+    await onSend(overridePrompt);
+  };
+
+  const handleChangeAgyModelQuick = async (nextModel: string) => {
+    const nextMeta = agyModels.find((m) => m.id === nextModel);
+    let nextEffort: AIEffortLevel = config.antigravity.effort || '';
+    if (nextMeta && Array.isArray(nextMeta.efforts)) {
+      if (nextMeta.efforts.length === 0) {
+        nextEffort = '';
+      } else if (nextEffort && !nextMeta.efforts.includes(nextEffort)) {
+        nextEffort = nextMeta.efforts[nextMeta.efforts.length - 1] || '';
+      }
+    }
+    await onUpdateConfig({
+      antigravity: { model: nextModel, effort: nextEffort },
+    });
   };
 
   const handleChangeEffortQuick = async (nextEffort: AIEffortLevel) => {
@@ -705,7 +688,7 @@ export function AiChatPanel({
               <select
                 className="select ai-quick-select"
                 value={selectedAgyModelValue}
-                onChange={(e) => void handleChangeModelQuick(e.target.value)}
+                onChange={(e) => void handleChangeAgyModelQuick(e.target.value)}
               >
                 <option value="">{tr(lang, 'ค่าเริ่มต้นของเครื่อง', 'System Default')}</option>
                 {selectedAgyModelValue &&
@@ -718,46 +701,24 @@ export function AiChatPanel({
                   </option>
                 ))}
               </select>
-            ) : apiServerModels.length > 0 ? (
-              <select
-                className="select ai-quick-select"
-                value={modelInput}
-                onChange={(e) => void handleChangeModelQuick(e.target.value)}
-              >
-                {modelInput && !apiServerModels.some((m) => m.id === modelInput) && (
-                  <option value={modelInput}>{modelInput}</option>
-                )}
-                {apiServerModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
             ) : (
-              <>
-                <input
-                  className="input ai-quick-select"
-                  list="peadded-api-models"
-                  value={modelInput}
-                  onChange={(e) => setModelInput(e.target.value)}
-                  onBlur={() => {
-                    if (modelInput.trim() !== config.api.model.trim()) {
-                      void onUpdateConfig({ api: { model: modelInput } });
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && modelInput.trim() !== config.api.model.trim()) {
-                      void onUpdateConfig({ api: { model: modelInput } });
-                    }
-                  }}
-                  placeholder="gemini-2.5-flash"
-                />
-                <datalist id="peadded-api-models">
-                  {API_POPULAR_MODELS.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              </>
+              <input
+                type="text"
+                className="input ai-quick-select"
+                value={modelInput}
+                onChange={(e) => setModelInput(e.target.value)}
+                onBlur={() => {
+                  if (modelInput.trim() !== config.api.model.trim()) {
+                    void onUpdateConfig({ api: { model: modelInput } });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && modelInput.trim() !== config.api.model.trim()) {
+                    void onUpdateConfig({ api: { model: modelInput } });
+                  }
+                }}
+                placeholder={tr(lang, 'พิมพ์ชื่อโมเดลเอง เช่น gpt-4o-mini', 'Type model name, e.g. gpt-4o-mini')}
+              />
             )}
           </div>
 
@@ -830,7 +791,6 @@ export function AiChatPanel({
                       className="shortcut-chip"
                       onClick={() => {
                         setBaseUrlInput(preset.baseUrl);
-                        setModelInput(preset.model);
                       }}
                     >
                       {preset.label}
@@ -862,12 +822,13 @@ export function AiChatPanel({
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <div className="field">
-                    <label className="field-label">{tr(lang, 'โมเดล', 'Model')}</label>
+                    <label className="field-label">{tr(lang, 'โมเดล (พิมพ์เอง)', 'Model (Custom)')}</label>
                     <input
+                      type="text"
                       className="input"
                       value={modelInput}
                       onChange={(e) => setModelInput(e.target.value)}
-                      placeholder="gemini-2.5-flash"
+                      placeholder={tr(lang, 'พิมพ์ชื่อโมเดลเอง เช่น gpt-4o-mini', 'Type model name, e.g. gpt-4o-mini')}
                     />
                   </div>
                   <div className="field">
@@ -933,7 +894,7 @@ export function AiChatPanel({
             type="button"
             className="shortcut-chip"
             disabled={sending}
-            onClick={() => void onSend(sc.prompt)}
+            onClick={() => void handleSendClick(sc.prompt)}
           >
             {sc.label}
           </button>
@@ -954,8 +915,8 @@ export function AiChatPanel({
             <div style={{ fontSize: 12 }}>
               {tr(
                 lang,
-                'เลือก Model กับ Effort ด้านบน หรือกดปุ่ม + ด้านล่างเพื่อแนบไฟล์ .json / .log / เพลง',
-                'Choose Model & Effort above, or click + below to attach .json, .log, or audio files.',
+                'ตั้งค่า Model กับ Effort ด้านบน หรือกดปุ่ม + ด้านล่างเพื่อแนบไฟล์ .json / .log / เพลง',
+                'Set Model & Effort above, or click + below to attach .json, .log, or audio files.',
               )}
             </div>
           </div>
@@ -1055,7 +1016,7 @@ export function AiChatPanel({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                void onSend();
+                void handleSendClick();
               }
             }}
             placeholder={tr(
@@ -1068,7 +1029,7 @@ export function AiChatPanel({
             type="button"
             className="btn btn-primary"
             disabled={sending || (!draft.trim() && attachments.length === 0)}
-            onClick={() => void onSend()}
+            onClick={() => void handleSendClick()}
             style={{ height: 38, padding: '0 14px' }}
           >
             <Send size={15} strokeWidth={1.75} />

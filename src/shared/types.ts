@@ -205,6 +205,7 @@ export interface McpeMusicState {
   installedPath: string | null;
   isInstalledInMinecraft: boolean;
   hasCustomIcon: boolean;
+  hiddenInProjects?: boolean;
   iconDataUrl?: string;
   replacements: McpeMusicReplacement[];
   customSoundIds: string[];
@@ -430,7 +431,11 @@ export interface PeaddedApi {
   loadGuiProjectMedia(projectId: string): Promise<LoadedGuiProjectMedia>;
   exportGuiProject(payload: ExportGuiPayload): Promise<{ result: ExportGuiResult; state: AppStateSnapshot }>;
   setProjectIcon(projectId: string, iconDataUrl: string | null): Promise<AppStateSnapshot>;
-  deleteProject(projectId: string): Promise<AppStateSnapshot>;
+  deleteProject(projectId: string, permanent?: boolean): Promise<AppStateSnapshot>;
+  deleteInstalledPack(
+    dirPath: string,
+    permanent?: boolean,
+  ): Promise<{ deleted: boolean; state: AppStateSnapshot }>;
   importPackToProjects(): Promise<{ project: ProjectRecord | null; state: AppStateSnapshot }>;
   installMcpackFile(filePath?: string): Promise<{ installedPath: string | null; packName?: string; state: AppStateSnapshot }>;
   listInstalledPacks(): Promise<InstalledPackEntry[]>;
@@ -449,6 +454,9 @@ export interface PeaddedApi {
   readMcpeTrackAudio(soundId: string): Promise<Uint8Array | null>;
   exportMcpeMusicPack(format: 'mcpack' | 'install_minecraft'): Promise<{ outputPath: string; trackCount: number; musicState: McpeMusicState; state: AppStateSnapshot }>;
   uninstallMcpeMusicPack(): Promise<{ removed: boolean; musicState: McpeMusicState; state: AppStateSnapshot }>;
+  deleteMcpeMusicProject(
+    permanent?: boolean,
+  ): Promise<{ removed: boolean; musicState: McpeMusicState; state: AppStateSnapshot }>;
   addCustomMcpeSoundId(soundId: string): Promise<McpeMusicState>;
 
   scanTarget(targetPath: string, label?: string): Promise<ScanReport>;

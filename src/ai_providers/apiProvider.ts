@@ -7,8 +7,6 @@ import type {
   ApiProviderRuntimeConfig,
 } from './types';
 
-const apiModelCache = new Map<string, AIModelOption[]>();
-
 function normalizeApiBaseUrl(
   rawUrl: string,
   lang: AppLanguage,
@@ -162,13 +160,13 @@ function diagnoseHttpFailure(
         isAntigravityOnlyModel(model)
           ? tr(
               lang,
-              'วิธีแก้: สลับแหล่ง AI ด้านบนเป็น "Antigravity ภายในเครื่อง" หรือเปลี่ยนชื่อโมเดลเป็นรุ่นที่ API รองรับ (เช่น gemini-2.5-flash)',
-              'Fix: Switch AI source to "Local Antigravity" above, or choose a supported API model (e.g. gemini-2.5-flash).',
+              'วิธีแก้: สลับแหล่ง AI ด้านบนเป็น "Antigravity ภายในเครื่อง" หรือพิมพ์ชื่อโมเดลรุ่นที่ API รองรับ (เช่น gemini-2.5-flash)',
+              'Fix: Switch AI source to "Local Antigravity" above, or type a supported API model name (e.g. gemini-2.5-flash).',
             )
           : tr(
               lang,
-              'วิธีแก้: กด "ทดสอบการเชื่อมต่อ" เพื่อดึงรายชื่อโมเดลที่ใช้ได้จริงจาก API แล้วเลือกจากรายการ',
-              'Fix: Click "Test Connection" to fetch available models and pick one from the dropdown.',
+              'วิธีแก้: ตรวจสอบและพิมพ์ชื่อโมเดลให้ตรงกับที่ผู้ให้บริการ API รองรับ แล้วกด "บันทึกและทดสอบ"',
+              'Fix: Check and type an exact model name supported by your API provider, then click "Save & Test".',
             ),
       ]
         .filter(Boolean)
@@ -487,13 +485,12 @@ export class ApiAIProvider implements AIProvider {
         statusText: tr(lang, 'ชื่อโมเดลไม่ตรงกับ API', 'Model mismatch'),
         detail: tr(
           lang,
-          `โมเดล "${model}" เป็นโมเดลของ Antigravity ภายในเครื่อง ไม่ใช่โมเดลของ Google Gemini API — กด "ทดสอบการเชื่อมต่อ" เพื่อดูรายชื่อโมเดลที่ใช้ได้ หรือสลับไปใช้ Antigravity ภายในเครื่อง`,
-          `Model "${model}" is a local Antigravity model, not a Google Gemini API model. Click "Test Connection" to pick a valid model or switch to Local Antigravity.`,
+          `โมเดล "${model}" เป็นโมเดลของ Antigravity ภายในเครื่อง ไม่ใช่โมเดลของ Google Gemini API — พิมพ์ชื่อโมเดลที่ API รองรับ (เช่น gemini-2.5-flash) หรือสลับไปใช้ Antigravity ภายในเครื่อง`,
+          `Model "${model}" is a local Antigravity model, not a Google Gemini API model. Type a valid API model name (e.g. gemini-2.5-flash) or switch to Local Antigravity.`,
         ),
       };
     }
 
-    const cachedModels = apiModelCache.get(baseUrl);
     const effortSuffix = this.cfg.effort ? ` · ${this.cfg.effort}` : '';
 
     return {
@@ -502,10 +499,9 @@ export class ApiAIProvider implements AIProvider {
       statusText: tr(lang, `พร้อมใช้งาน (${model}${effortSuffix})`, `Ready (${model}${effortSuffix})`),
       detail: tr(
         lang,
-        `${baseUrl} · กดทดสอบการเชื่อมต่อเพื่อตรวจสิทธิ์คีย์และรายชื่อโมเดล`,
-        `${baseUrl} · Click Test Connection to verify key access and models.`,
+        `${baseUrl} · กดทดสอบการเชื่อมต่อเพื่อตรวจสิทธิ์คีย์และโมเดลที่พิมพ์ไว้`,
+        `${baseUrl} · Click Test Connection to verify key access and your typed model.`,
       ),
-      models: cachedModels,
     };
   }
 
@@ -549,14 +545,45 @@ export class ApiAIProvider implements AIProvider {
 
       if (res.ok) {
         const models = parseModelsPayload(rawText);
-        if (models.length > 0) {
-          apiModelCache.set(baseUrl, models);
-        }
         const configuredModel = stripModelPrefix(this.cfg.model);
 
         if (models.length > 0 && configuredModel) {
           const exists = models.some((m) => m.id.toLowerCase() === configuredModel.toLowerCase());
           if (!exists) {
+            // Probe chat/completions once in case the proxy/provider supports unlisted or alias model names
+            const chatUrl = `${baseUrl}/chat/completions`;
+            try {
+              const probeRes = await fetch(chatUrl, {
+                method: 'POST',
+                headers: { ...headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  model: configuredModel,
+                  messages: [{ role: 'user', content: 'ping' }],
+                  max_tokens: 1,
+                }),
+                signal: controller.signal,
+              });
+              if (probeRes.ok) {
+                return {
+                  provider: 'api',
+                  connected: true,
+                  statusText: tr(lang, 'เชื่อมต่อแล้ว', 'Connected'),
+                  detail: [
+                    tr(
+                      lang,
+                      `เชื่อมต่อ ${baseUrl} สำเร็จ (โมเดล: ${configuredModel})`,
+                      `Connected to ${baseUrl} (model: ${configuredModel})`,
+                    ),
+                    autoAdjustedNote || '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n'),
+                };
+              }
+            } catch {
+              // fall through to diagnostic message below
+            }
+
             const suggested = models.slice(0, 4).map((m) => m.id).join(', ');
             const agyNote = isAntigravityOnlyModel(configuredModel)
               ? tr(
@@ -577,16 +604,15 @@ export class ApiAIProvider implements AIProvider {
                 tr(lang, `สาเหตุ: API Key เชื่อมต่อผ่าน แต่${agyNote}`, `Cause: API Key connected, but ${agyNote}`),
                 tr(
                   lang,
-                  `โมเดลที่ใช้ได้ (พบ ${models.length} ตัว): เช่น ${suggested}`,
-                  `Available models (${models.length} found): e.g. ${suggested}`,
+                  `ตัวอย่างโมเดลที่ใช้ได้บน API นี้: ${suggested}`,
+                  `Example models available on this API: ${suggested}`,
                 ),
                 tr(
                   lang,
-                  'วิธีแก้: เลือกโมเดลจากรายการด้านล่าง แล้วกด "บันทึกและทดสอบ"',
-                  'Fix: Select a model from the dropdown below and click "Save & Test".',
+                  'วิธีแก้: พิมพ์ชื่อโมเดลที่ถูกต้องในช่อง Model แล้วกด "บันทึกและทดสอบ"',
+                  'Fix: Type a valid model name in the Model field and click "Save & Test".',
                 ),
               ].join('\n'),
-              models,
             };
           }
         }
@@ -598,14 +624,13 @@ export class ApiAIProvider implements AIProvider {
           detail: [
             tr(
               lang,
-              `เชื่อมต่อ ${baseUrl} สำเร็จ (โมเดล: ${configuredModel || 'ไม่ระบุ'}${models.length > 0 ? `, พบ ${models.length} โมเดล` : ''})`,
-              `Connected to ${baseUrl} (model: ${configuredModel || 'unset'}${models.length > 0 ? `, ${models.length} models` : ''})`,
+              `เชื่อมต่อ ${baseUrl} สำเร็จ (โมเดล: ${configuredModel || 'ไม่ระบุ'})`,
+              `Connected to ${baseUrl} (model: ${configuredModel || 'unset'})`,
             ),
             autoAdjustedNote || '',
           ]
             .filter(Boolean)
             .join('\n'),
-          models,
         };
       }
 

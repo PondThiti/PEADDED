@@ -107,7 +107,7 @@ export function App() {
   if (!appState) {
     return (
       <div className="signin-screen">
-        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Loading PEADDED v0.3.4...</div>
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Loading PEADDED v0.3.5...</div>
       </div>
     );
   }
@@ -687,6 +687,15 @@ export function App() {
                 onScanExternalDir={(dir, name) => {
                   setExternalScanTarget({ path: dir, label: name });
                   setActiveMode('error_checker');
+                }}
+                onPathDeleted={(deletedDir) => {
+                  const norm = deletedDir.toLowerCase();
+                  if (aiWorkspaceOverride?.dir.toLowerCase() === norm) {
+                    setAiWorkspaceOverride(null);
+                  }
+                  if (externalScanTarget?.path.toLowerCase() === norm) {
+                    setExternalScanTarget(null);
+                  }
                 }}
                 onToast={showToast}
               />

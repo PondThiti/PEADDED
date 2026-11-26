@@ -32,7 +32,10 @@ const api: PeaddedApi = {
   exportGuiProject: (payload: ExportGuiPayload) => ipcRenderer.invoke('gui:export', payload),
   setProjectIcon: (projectId: string, iconDataUrl: string | null) =>
     ipcRenderer.invoke('projects:setIcon', projectId, iconDataUrl),
-  deleteProject: (projectId: string) => ipcRenderer.invoke('projects:delete', projectId),
+  deleteProject: (projectId: string, permanent = false) =>
+    ipcRenderer.invoke('projects:delete', projectId, permanent),
+  deleteInstalledPack: (dirPath: string, permanent = false) =>
+    ipcRenderer.invoke('projects:deleteInstalledPack', dirPath, permanent),
   importPackToProjects: () => ipcRenderer.invoke('projects:import'),
   installMcpackFile: (filePath?: string) => ipcRenderer.invoke('projects:installMcpack', filePath),
   listInstalledPacks: () => ipcRenderer.invoke('projects:installedPacks'),
@@ -59,6 +62,8 @@ const api: PeaddedApi = {
   exportMcpeMusicPack: (format: 'mcpack' | 'install_minecraft') =>
     ipcRenderer.invoke('mcpeMusic:export', format),
   uninstallMcpeMusicPack: () => ipcRenderer.invoke('mcpeMusic:uninstall'),
+  deleteMcpeMusicProject: (permanent = false) =>
+    ipcRenderer.invoke('mcpeMusic:deleteProject', permanent),
   addCustomMcpeSoundId: (soundId: string) =>
     ipcRenderer.invoke('mcpeMusic:addCustomId', soundId),
 

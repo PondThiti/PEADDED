@@ -22,7 +22,7 @@ import { StreamingZipWriter } from './streamingZip';
 
 export const DEFAULT_GUI_CONFIG: GuiConfig = {
   packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.4',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.5',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -864,7 +864,7 @@ export function writeNomeDesuProjectFiles(
     format_version: 2,
     header: {
       name: config.packName.trim() || 'NomeDesu Custom UI',
-      description: config.description.trim() || 'Built with PEADDED v0.3.4',
+      description: config.description.trim() || 'Built with PEADDED v0.3.5',
       uuid: headerUuid,
       version: config.version,
       min_engine_version: config.minEngineVersion,
@@ -880,7 +880,7 @@ export function writeNomeDesuProjectFiles(
     metadata: {
       authors: [config.author.trim() || 'PEADDED'],
       generated_with: {
-        peadded: ['0.3.4'],
+        peadded: ['0.3.5'],
       },
     },
   };

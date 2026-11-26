@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, safeStorage } from 'electron';
+import { app, safeStorage, shell } from 'electron';
 import type {
   ActivityItem,
   AIProviderConfigPatch,
@@ -259,17 +259,31 @@ export function upsertProject(project: ProjectRecord, isNewGui = false): Project
   };
 }
 
-export function removeProject(projectId: string): void {
+function isPathInsideDir(targetPath: string, parentDir: string): boolean {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedParent = path.resolve(parentDir);
+  if (process.platform === 'win32') {
+    const t = resolvedTarget.toLowerCase();
+    const p = resolvedParent.toLowerCase();
+    return t.startsWith(p.endsWith(path.sep) ? p : p + path.sep);
+  }
+  return resolvedTarget.startsWith(
+    resolvedParent.endsWith(path.sep) ? resolvedParent : resolvedParent + path.sep,
+  );
+}
+
+export async function removeProject(projectId: string, permanent = false): Promise<void> {
   const db = loadDb();
   const existing = db.projects.find((p) => p.id === projectId);
-  db.projects = db.projects.filter((p) => p.id !== projectId);
-  if (existing && existing.dirPath.startsWith(getProjectsRootDir())) {
-    try {
-      fs.rmSync(existing.dirPath, { recursive: true, force: true });
-    } catch {
-      // ignore fs error
+  if (existing && fs.existsSync(existing.dirPath) && isPathInsideDir(existing.dirPath, getProjectsRootDir())) {
+    const resolvedDir = path.resolve(existing.dirPath);
+    if (permanent) {
+      fs.rmSync(resolvedDir, { recursive: true, force: true });
+    } else {
+      await shell.trashItem(resolvedDir);
     }
   }
+  db.projects = db.projects.filter((p) => p.id !== projectId);
   saveDb();
 }
 

@@ -31,6 +31,7 @@ import type {
 } from '../shared/types';
 import {
   addCustomMcpeSoundId,
+  deleteMcpeMusicProject,
   exportMcpeMusicPackToFile,
   getMcpeMusicState,
   installMcpeMusicPackToMinecraft,
@@ -188,7 +189,7 @@ function createWindow(): void {
     minWidth: 1020,
     minHeight: 660,
     frame: false,
-    title: 'PEADDED v0.3.4',
+    title: 'PEADDED v0.3.5',
     backgroundColor: settings.theme === 'light' ? '#f5f6f8' : '#0e1014',
     icon: getIconPath(),
     webPreferences: {
@@ -407,20 +408,89 @@ function registerIpcHandlers(): void {
     return buildAppStateSnapshot();
   });
 
-  ipcMain.handle('projects:delete', (_e, projectId: string) => {
+  ipcMain.handle('projects:delete', async (_e, projectId: string, permanent = false) => {
     const lang = currentLang();
     const target = findProject(projectId);
-    removeProject(projectId);
+    const isPermanent = Boolean(permanent);
+    await removeProject(projectId, isPermanent);
     if (target) {
       pushActivity({
         title: tr(lang, `ลบโปรเจกต์: ${target.name}`, `Deleted project: ${target.name}`),
-        detail: tr(lang, 'ลบออกจากรายการและพื้นที่ทำงาน', 'Removed from workspace'),
+        detail: isPermanent
+          ? tr(lang, 'ลบโฟลเดอร์โปรเจกต์ถาวรออกจากเครื่อง', 'Permanently deleted project folder')
+          : tr(lang, 'ย้ายโฟลเดอร์โปรเจกต์ไปที่ถังขยะ (กู้คืนได้)', 'Moved project folder to Recycle Bin'),
         mode: 'projects',
         aiTag: 'Local',
       });
     }
     return buildAppStateSnapshot();
   });
+
+  ipcMain.handle(
+    'projects:deleteInstalledPack',
+    async (_e, dirPath: string, permanent = false) => {
+      const lang = currentLang();
+      const { resourcePacksDir, behaviorPacksDir } = resolveActiveProfile(getSettings());
+      const resolvedTarget = path.resolve(dirPath || '');
+      const parentDir = path.dirname(resolvedTarget);
+      const allowedParents = [resourcePacksDir, behaviorPacksDir]
+        .filter(Boolean)
+        .map((d) => path.resolve(d));
+
+      const isAllowedParent = allowedParents.some((allowed) =>
+        process.platform === 'win32'
+          ? parentDir.toLowerCase() === allowed.toLowerCase()
+          : parentDir === allowed,
+      );
+
+      if (
+        !dirPath ||
+        !isAllowedParent ||
+        !fs.existsSync(resolvedTarget) ||
+        !fs.statSync(resolvedTarget).isDirectory() ||
+        !fs.existsSync(path.join(resolvedTarget, 'manifest.json'))
+      ) {
+        throw new Error(
+          tr(
+            lang,
+            'ไม่พบโฟลเดอร์ Addon ในโฟลเดอร์ Minecraft หรือพาธไม่ถูกต้อง',
+            'Addon folder not found inside the active Minecraft packs directory.',
+          ),
+        );
+      }
+
+      let packName = path.basename(resolvedTarget);
+      try {
+        const raw = fs.readFileSync(path.join(resolvedTarget, 'manifest.json'), 'utf8');
+        const parsed = JSON.parse(raw.replace(/\/\/[^\r\n]*/g, '')) as {
+          header?: { name?: string };
+        };
+        if (parsed.header?.name) {
+          packName = parsed.header.name.replace(/§[0-9a-z]/gi, '').trim() || packName;
+        }
+      } catch {
+        // fallback to folder name
+      }
+
+      const isPermanent = Boolean(permanent);
+      if (isPermanent) {
+        fs.rmSync(resolvedTarget, { recursive: true, force: true });
+      } else {
+        await shell.trashItem(resolvedTarget);
+      }
+
+      pushActivity({
+        title: tr(lang, `ลบ Addon: ${packName}`, `Deleted Addon: ${packName}`),
+        detail: isPermanent
+          ? tr(lang, 'ลบถาวรออกจากโฟลเดอร์ Minecraft', 'Permanently deleted from Minecraft folder')
+          : tr(lang, 'ย้ายออกจาก Minecraft ไปยังถังขยะ (กู้คืนได้)', 'Moved from Minecraft to Recycle Bin'),
+        mode: 'projects',
+        aiTag: 'Local',
+      });
+
+      return { deleted: true, state: buildAppStateSnapshot() };
+    },
+  );
 
   ipcMain.handle('projects:import', async () => {
     const lang = currentLang();
@@ -804,6 +874,22 @@ function registerIpcHandlers(): void {
         aiTag: 'Local',
       });
     }
+    return { ...res, state: buildAppStateSnapshot() };
+  });
+
+  ipcMain.handle('mcpeMusic:deleteProject', async (_e, permanent = false) => {
+    const lang = currentLang();
+    const { resourcePacksDir } = resolveActiveProfile(getSettings());
+    const isPermanent = Boolean(permanent);
+    const res = await deleteMcpeMusicProject(resourcePacksDir, isPermanent);
+    pushActivity({
+      title: tr(lang, 'ลบโปรเจกต์เพลง MCPE', 'Deleted MCPE Music project'),
+      detail: isPermanent
+        ? tr(lang, 'ลบไฟล์แพ็กเพลง MCPE ถาวรออกจากเครื่อง', 'Permanently deleted MCPE Music pack files')
+        : tr(lang, 'ย้ายไฟล์แพ็กเพลง MCPE ไปที่ถังขยะ (กู้คืนได้)', 'Moved MCPE Music pack files to Recycle Bin'),
+      mode: 'projects',
+      aiTag: 'Local',
+    });
     return { ...res, state: buildAppStateSnapshot() };
   });
 

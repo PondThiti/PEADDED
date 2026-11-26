@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { app, shell } from 'electron';
 import { tr } from '../shared/i18n';
 import type {
   AppLanguage,
@@ -20,6 +20,7 @@ interface PersistedMcpeMusicDb {
   headerUuid: string;
   moduleUuid: string;
   hasCustomIcon: boolean;
+  hiddenInProjects?: boolean;
   replacements: McpeMusicReplacement[];
   customSoundIds: string[];
 }
@@ -107,6 +108,7 @@ function loadDb(): PersistedMcpeMusicDb {
         headerUuid: parsed.headerUuid || crypto.randomUUID(),
         moduleUuid: parsed.moduleUuid || crypto.randomUUID(),
         hasCustomIcon: Boolean(parsed.hasCustomIcon),
+        hiddenInProjects: Boolean(parsed.hiddenInProjects),
         replacements,
         customSoundIds: Array.isArray(parsed.customSoundIds)
           ? parsed.customSoundIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
@@ -121,6 +123,7 @@ function loadDb(): PersistedMcpeMusicDb {
     headerUuid: crypto.randomUUID(),
     moduleUuid: crypto.randomUUID(),
     hasCustomIcon: false,
+    hiddenInProjects: false,
     replacements: [],
     customSoundIds: [],
   };
@@ -146,7 +149,7 @@ function rebuildPackMetadata(db: PersistedMcpeMusicDb): void {
     format_version: 2,
     header: {
       name: db.packName,
-      description: `MCPE Music Replacement Pack (${db.replacements.length} tracks) built with PEADDED v0.3.4`,
+      description: `MCPE Music Replacement Pack (${db.replacements.length} tracks) built with PEADDED v0.3.5`,
       uuid: db.headerUuid,
       version: [1, 0, 0],
       min_engine_version: [1, 17, 0],
@@ -191,8 +194,11 @@ function getMinecraftMusicPackPath(resourcePacksDir: string): string {
 
 export function getMcpeMusicState(resourcePacksDir: string): McpeMusicState {
   const db = loadDb();
-  const dir = packBuildDir();
-  ensureMusicIconFile(dir);
+  const dir = path.join(studioRootDir(), 'pack');
+  if (!db.hiddenInProjects) {
+    fs.mkdirSync(dir, { recursive: true });
+    ensureMusicIconFile(dir);
+  }
   const installedTarget = getMinecraftMusicPackPath(resourcePacksDir);
   const isInstalled = fs.existsSync(path.join(installedTarget, 'manifest.json'));
   return {
@@ -200,7 +206,8 @@ export function getMcpeMusicState(resourcePacksDir: string): McpeMusicState {
     installedPath: isInstalled ? installedTarget : null,
     isInstalledInMinecraft: isInstalled,
     hasCustomIcon: db.hasCustomIcon,
-    iconDataUrl: readPackIconDataUrl(dir),
+    hiddenInProjects: Boolean(db.hiddenInProjects && !isInstalled && db.replacements.length === 0),
+    iconDataUrl: fs.existsSync(dir) ? readPackIconDataUrl(dir) : undefined,
     replacements: db.replacements,
     customSoundIds: db.customSoundIds,
   };
@@ -222,6 +229,7 @@ export function setMcpeMusicCustomIcon(
     fs.writeFileSync(iconPath, renderDefaultMusicIconPng());
     db.hasCustomIcon = false;
   }
+  db.hiddenInProjects = false;
 
   saveDb(db);
   // Sync updated icon to installed pack in Minecraft if already installed
@@ -260,6 +268,7 @@ export function saveMcpeMusicTrack(
     volume: payload.volume,
     updatedAt: Date.now(),
   });
+  db.hiddenInProjects = false;
 
   saveDb(db);
   rebuildPackMetadata(db);
@@ -434,4 +443,43 @@ export function uninstallMcpeMusicPackFromMinecraft(resourcePacksDir: string): {
     removed = true;
   }
   return { removed, musicState: getMcpeMusicState(resourcePacksDir) };
+}
+
+export async function deleteMcpeMusicProject(
+  resourcePacksDir: string,
+  permanent = false,
+): Promise<{
+  removed: boolean;
+  musicState: McpeMusicState;
+}> {
+  const db = loadDb();
+
+  const installedTarget = getMinecraftMusicPackPath(resourcePacksDir);
+  if (fs.existsSync(installedTarget)) {
+    const resolvedInstalled = path.resolve(installedTarget);
+    if (permanent) {
+      fs.rmSync(resolvedInstalled, { recursive: true, force: true });
+    } else {
+      await shell.trashItem(resolvedInstalled);
+    }
+  }
+
+  const packDir = path.join(studioRootDir(), 'pack');
+  if (fs.existsSync(packDir)) {
+    const resolvedPack = path.resolve(packDir);
+    if (permanent) {
+      fs.rmSync(resolvedPack, { recursive: true, force: true });
+    } else {
+      await shell.trashItem(resolvedPack);
+    }
+  }
+
+  db.replacements = [];
+  db.customSoundIds = [];
+  db.hasCustomIcon = false;
+  db.hiddenInProjects = true;
+  resetUndoStore.clear();
+  saveDb(db);
+
+  return { removed: true, musicState: getMcpeMusicState(resourcePacksDir) };
 }
