@@ -1,0 +1,1635 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  Film,
+  FolderOutput,
+  Grid,
+  ImagePlus,
+  Loader2,
+  Magnet,
+  Move,
+  Music,
+  PackageCheck,
+  Plus,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
+import {
+  createDefaultScreenLayout,
+  createDefaultScreenLayouts,
+  getScreenMeta,
+  getWidgetLocalizedButtons,
+  getWidgetLocalizedLabel,
+  getWidgetLocalizedText,
+  GUI_BUTTON_ACTIONS,
+  GUI_SCREEN_CATALOG,
+  mergeScreenLayouts,
+  type GuiButtonActionId,
+  type GuiButtonItem,
+  type GuiScreenId,
+  type GuiScreenLayout,
+  type GuiWidgetLayout,
+} from '../../shared/guiScreens';
+import { ANIME_PRESET_META, pickText, tr } from '../../shared/i18n';
+import type {
+  AppLanguage,
+  GuiConfig,
+  GuiMediaPayload,
+  ModeId,
+  NomeDesuFontType,
+  OverlayFitMode,
+  ProjectRecord,
+} from '../../shared/types';
+import {
+  extractAndValidateGreenScreen,
+  extractBackgroundMedia,
+  normalizePackIconFile,
+  rekeyGreenScreenFrames,
+  type RawFrameBuffer,
+} from '../../renderer/utils/mediaProcessor';
+import { NomeDesuLivePreview } from './NomeDesuLivePreview';
+
+interface GuiCreatorModeProps {
+  lang: AppLanguage;
+  activeProject: ProjectRecord | null;
+  onProjectSaved: (project: ProjectRecord) => void;
+  onStateRefresh: (state: Awaited<ReturnType<typeof window.peadded.getAppState>>) => void;
+  onNavigate: (mode: ModeId) => void;
+  onToast: (msg: string) => void;
+}
+
+const DEFAULT_CONFIG: GuiConfig = {
+  packName: 'My NomeDesu Anime UI',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.4',
+  author: 'PEADDED Creator',
+  version: [1, 0, 0],
+  minEngineVersion: [1, 17, 0],
+  animePreset: 'sakura_drift',
+  useBackgroundAnimation: true,
+  frameDuration: 0.04,
+  frameCount: 12,
+  accentHex: '#3b82f6',
+  gradientAlpha: 0.78,
+  blackOverlayAlpha: 0.65,
+  useGradientRenderer: true,
+  fontType: 'NotoSans',
+  hideEnchantedText: true,
+  enableChunkPosition: true,
+  enableHighlightItems: true,
+  showBackButtonLabel: true,
+  hasCustomPackIcon: false,
+  bgMediaType: 'preset',
+  customAnimEnabled: false,
+  customAnimFrameDuration: 0.05,
+  customAnimFit: 'contain',
+  chromaKeyThreshold: 0.44,
+  chromaKeySmoothness: 0.12,
+  screens: createDefaultScreenLayouts(),
+};
+
+const ACCENT_SWATCHES = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#e2e8f0'];
+const FONTS: NomeDesuFontType[] = ['NotoSans', 'Nunito', 'ComicRelief', 'SamsungOne700'];
+
+function hydrateConfig(raw?: GuiConfig): GuiConfig {
+  const base = raw || DEFAULT_CONFIG;
+  return {
+    ...DEFAULT_CONFIG,
+    ...base,
+    screens: mergeScreenLayouts(base.screens),
+  };
+}
+
+export function GuiCreatorMode({
+  lang,
+  activeProject,
+  onProjectSaved,
+  onStateRefresh,
+  onNavigate,
+  onToast,
+}: GuiCreatorModeProps) {
+  const [config, setConfig] = useState<GuiConfig>(() => hydrateConfig(activeProject?.guiConfig));
+  const [activeScreenId, setActiveScreenId] = useState<GuiScreenId>('start_screen');
+  const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>('main_buttons');
+  const [inspectorTab, setInspectorTab] = useState<'layout' | 'theme'>('layout');
+  const [showGrid, setShowGrid] = useState(true);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [undoStack, setUndoStack] = useState<Array<Record<GuiScreenId, GuiScreenLayout>>>([]);
+  const [busy, setBusy] = useState(false);
+  const [lastExportPath, setLastExportPath] = useState<string | null>(
+    activeProject?.lastExportPath || null,
+  );
+
+  // Loaded / uploaded media state (kept out of persisted JSON store for low RAM & fast load)
+  const [packIconPreview, setPackIconPreview] = useState<string | undefined>(
+    activeProject?.iconDataUrl,
+  );
+  const [packIconDirty, setPackIconDirty] = useState<'unchanged' | 'set' | 'reset'>('unchanged');
+
+  const [bgStaticUrl, setBgStaticUrl] = useState<string | undefined>(undefined);
+  const [bgFrameUrls, setBgFrameUrls] = useState<string[]>([]);
+  const [bgMediaDirty, setBgMediaDirty] = useState(false);
+  const [processingBg, setProcessingBg] = useState(false);
+
+  const [animOverlayUrls, setAnimOverlayUrls] = useState<string[]>([]);
+  const [animOverlayDirty, setAnimOverlayDirty] = useState(false);
+  const [processingAnim, setProcessingAnim] = useState(false);
+  const [greenScreenError, setGreenScreenError] = useState<string | null>(null);
+  const [greenScreenPercent, setGreenScreenPercent] = useState<number | null>(null);
+  const rawGreenFramesRef = useRef<RawFrameBuffer[]>([]);
+
+  useEffect(() => {
+    setConfig(hydrateConfig(activeProject?.guiConfig));
+    setLastExportPath(activeProject?.lastExportPath || null);
+    setUndoStack([]);
+    setPackIconPreview(activeProject?.iconDataUrl);
+    setPackIconDirty('unchanged');
+    setBgMediaDirty(false);
+    setAnimOverlayDirty(false);
+    setGreenScreenError(null);
+    setGreenScreenPercent(null);
+    rawGreenFramesRef.current = [];
+
+    if (activeProject?.id) {
+      void window.peadded.loadGuiProjectMedia(activeProject.id).then((loaded) => {
+        if (loaded.packIconDataUrl) setPackIconPreview(loaded.packIconDataUrl);
+        setBgStaticUrl(loaded.bgStaticDataUrl);
+        setBgFrameUrls(loaded.bgFramesDataUrls);
+        setAnimOverlayUrls(loaded.animOverlayFramesDataUrls);
+      });
+    } else {
+      setBgStaticUrl(undefined);
+      setBgFrameUrls([]);
+      setAnimOverlayUrls([]);
+    }
+  }, [activeProject?.id]);
+
+  const screens = useMemo(() => mergeScreenLayouts(config.screens, lang), [config.screens, lang]);
+  const currentScreenMeta = getScreenMeta(activeScreenId);
+  const currentScreen = screens[activeScreenId];
+  const currentWidgets = Object.values(currentScreen.widgets);
+  const selectedWidget = selectedWidgetId ? currentScreen.widgets[selectedWidgetId] || null : null;
+
+  const patch = (next: Partial<GuiConfig>) => {
+    setConfig((prev) => ({ ...prev, ...next }));
+  };
+
+  const pushUndoSnapshot = () => {
+    const snap = JSON.parse(JSON.stringify(screens)) as Record<GuiScreenId, GuiScreenLayout>;
+    setUndoStack((prev) => [...prev.slice(-19), snap]);
+  };
+
+  const handleUndoLayout = () => {
+    if (undoStack.length === 0) return;
+    const prevSnap = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    patch({ screens: prevSnap });
+    onToast(tr(lang, 'ย้อนกลับตำแหน่งก่อนหน้าแล้ว', 'Reverted to previous layout'));
+  };
+
+  const updateCurrentScreen = (nextPart: Partial<GuiScreenLayout>, recordUndo = false) => {
+    if (recordUndo) pushUndoSnapshot();
+    const updatedScreens: Record<GuiScreenId, GuiScreenLayout> = {
+      ...screens,
+      [activeScreenId]: {
+        ...currentScreen,
+        ...nextPart,
+      },
+    };
+    patch({ screens: updatedScreens });
+  };
+
+  const updateWidget = (
+    widgetId: string,
+    widgetPatch: Partial<GuiWidgetLayout>,
+    recordUndo = false,
+  ) => {
+    const target = currentScreen.widgets[widgetId];
+    if (!target) return;
+    if (recordUndo) pushUndoSnapshot();
+    const updatedScreens: Record<GuiScreenId, GuiScreenLayout> = {
+      ...screens,
+      [activeScreenId]: {
+        ...currentScreen,
+        widgets: {
+          ...currentScreen.widgets,
+          [widgetId]: { ...target, ...widgetPatch },
+        },
+      },
+    };
+    patch({ screens: updatedScreens });
+  };
+
+  const updateWidgetButtons = (widgetId: string, nextButtons: GuiButtonItem[], recordUndo = false) => {
+    updateWidget(
+      widgetId,
+      {
+        buttons: nextButtons,
+        text: nextButtons.map((b) => b.label).join('|'),
+      },
+      recordUndo,
+    );
+  };
+
+  const handleSelectScreen = (nextId: GuiScreenId) => {
+    setActiveScreenId(nextId);
+    const firstWidget = getScreenMeta(nextId).defaultWidgets[0]?.id || null;
+    setSelectedWidgetId(firstWidget);
+  };
+
+  const handleResetWidget = () => {
+    if (!selectedWidgetId) return;
+    const defLayout = createDefaultScreenLayout(activeScreenId, lang);
+    const defWidget = defLayout.widgets[selectedWidgetId];
+    if (!defWidget) return;
+    updateWidget(selectedWidgetId, { ...defWidget }, true);
+    onToast(
+      tr(
+        lang,
+        `รีเซ็ตตำแหน่ง "${getWidgetLocalizedLabel(activeScreenId, defWidget, lang)}" แล้ว`,
+        `Reset "${getWidgetLocalizedLabel(activeScreenId, defWidget, lang)}"`,
+      ),
+    );
+  };
+
+  const handleResetScreen = () => {
+    pushUndoSnapshot();
+    const updatedScreens: Record<GuiScreenId, GuiScreenLayout> = {
+      ...screens,
+      [activeScreenId]: createDefaultScreenLayout(activeScreenId, lang),
+    };
+    patch({ screens: updatedScreens });
+    onToast(
+      tr(
+        lang,
+        `รีเซ็ตหน้า ${pickText(lang, currentScreenMeta.shortLabel)} เป็นค่าเริ่มต้นแล้ว`,
+        `Reset ${pickText(lang, currentScreenMeta.shortLabel)} screen to defaults`,
+      ),
+    );
+  };
+
+  const handleUploadPackIcon = async (file?: File) => {
+    if (!file) return;
+    try {
+      const normalized = await normalizePackIconFile(file, lang);
+      setPackIconPreview(normalized);
+      setPackIconDirty('set');
+      patch({ hasCustomPackIcon: true });
+      onToast(tr(lang, 'อัปโหลดรูปโปรเจกต์แล้ว (กดบันทึกเพื่อเขียนลงแพ็ก)', 'Project icon loaded (click Save to apply)'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'อ่านรูปไม่สำเร็จ', 'Failed to read image'));
+    }
+  };
+
+  const handleResetPackIcon = () => {
+    setPackIconPreview(undefined);
+    setPackIconDirty('reset');
+    patch({ hasCustomPackIcon: false });
+  };
+
+  const handleUploadBgMedia = async (file?: File) => {
+    if (!file) return;
+    setProcessingBg(true);
+    try {
+      const extracted = await extractBackgroundMedia(file, config.frameCount, lang);
+      setBgStaticUrl(extracted.staticDataUrl);
+      setBgFrameUrls(extracted.framesDataUrls);
+      setBgMediaDirty(true);
+      patch({
+        bgMediaType: extracted.mediaType,
+        bgMediaName: file.name,
+        bgMediaFrameCount: extracted.framesDataUrls.length,
+        useBackgroundAnimation: extracted.mediaType === 'video' || extracted.mediaType === 'gif',
+        frameDuration:
+          extracted.mediaType === 'video' || extracted.mediaType === 'gif'
+            ? extracted.suggestedFrameDuration
+            : config.frameDuration,
+      });
+      onToast(
+        tr(
+          lang,
+          extracted.mediaType === 'image'
+            ? `เพิ่มรูปพื้นหลัง "${file.name}" แล้ว`
+            : `ดึงเฟรมจาก ${extracted.mediaType.toUpperCase()} "${file.name}" สำเร็จ (${extracted.framesDataUrls.length} เฟรม)`,
+          extracted.mediaType === 'image'
+            ? `Loaded background image "${file.name}"`
+            : `Extracted ${extracted.framesDataUrls.length} frames from ${extracted.mediaType.toUpperCase()} "${file.name}"`,
+        ),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'อ่านไฟล์สื่อไม่สำเร็จ', 'Failed to load media'));
+    } finally {
+      setProcessingBg(false);
+    }
+  };
+
+  const handleClearBgMedia = () => {
+    setBgStaticUrl(undefined);
+    setBgFrameUrls([]);
+    setBgMediaDirty(true);
+    patch({
+      bgMediaType: 'preset',
+      bgMediaName: undefined,
+      bgMediaFrameCount: undefined,
+      customBgDataUrl: undefined,
+      useBackgroundAnimation: config.animePreset !== 'static_custom',
+    });
+  };
+
+  const handleUploadGreenScreenAnim = async (file?: File) => {
+    if (!file) return;
+    setProcessingAnim(true);
+    setGreenScreenError(null);
+    try {
+      const thresh = config.chromaKeyThreshold ?? 0.44;
+      const smooth = config.chromaKeySmoothness ?? 0.12;
+      const result = await extractAndValidateGreenScreen(
+        file,
+        Math.min(18, config.frameCount),
+        thresh,
+        smooth,
+        lang,
+      );
+      rawGreenFramesRef.current = result.rawFrames;
+      setAnimOverlayUrls(result.keyedDataUrls);
+      setAnimOverlayDirty(true);
+      setGreenScreenPercent(result.greenPercent);
+      patch({
+        customAnimEnabled: true,
+        customAnimName: file.name,
+        customAnimFrameCount: result.keyedDataUrls.length,
+        customAnimFrameDuration: result.suggestedFrameDuration,
+      });
+      onToast(
+        tr(
+          lang,
+          `ตัดพื้นหลัง Green Screen สำเร็จ (${result.keyedDataUrls.length} เฟรม)`,
+          `Green Screen keyed successfully (${result.keyedDataUrls.length} frames)`,
+        ),
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'ไม่สามารถอ่านอนิเมชัน Green Screen ได้', 'Failed to process Green Screen animation');
+      setGreenScreenError(msg);
+      onToast(tr(lang, 'ไฟล์นี้ไม่ใช่ Green Screen', 'File is not a Green Screen'));
+    } finally {
+      setProcessingAnim(false);
+    }
+  };
+
+  const handleAdjustChromaKey = (nextThreshold: number, nextSmoothness: number) => {
+    patch({
+      chromaKeyThreshold: nextThreshold,
+      chromaKeySmoothness: nextSmoothness,
+    });
+    if (rawGreenFramesRef.current.length > 0) {
+      const rekeyed = rekeyGreenScreenFrames(rawGreenFramesRef.current, nextThreshold, nextSmoothness);
+      setAnimOverlayUrls(rekeyed);
+      setAnimOverlayDirty(true);
+    }
+  };
+
+  const handleClearGreenScreenAnim = () => {
+    rawGreenFramesRef.current = [];
+    setAnimOverlayUrls([]);
+    setAnimOverlayDirty(true);
+    setGreenScreenError(null);
+    setGreenScreenPercent(null);
+    patch({
+      customAnimEnabled: false,
+      customAnimName: undefined,
+      customAnimFrameCount: undefined,
+    });
+  };
+
+  const buildMediaPayload = (): GuiMediaPayload => {
+    const payload: GuiMediaPayload = {};
+    if (packIconDirty === 'set' && packIconPreview) {
+      payload.packIconDataUrl = packIconPreview;
+    } else if (packIconDirty === 'reset') {
+      payload.packIconDataUrl = null;
+    }
+
+    if (bgMediaDirty) {
+      if (config.bgMediaType === 'preset') {
+        payload.clearBgMedia = true;
+      } else if (config.bgMediaType === 'image' && bgStaticUrl) {
+        payload.bgStaticDataUrl = bgStaticUrl;
+      } else if ((config.bgMediaType === 'video' || config.bgMediaType === 'gif') && bgFrameUrls.length > 0) {
+        payload.bgFramesDataUrls = bgFrameUrls;
+      }
+    }
+
+    if (animOverlayDirty) {
+      if (config.customAnimEnabled && animOverlayUrls.length > 0) {
+        payload.animOverlayFramesDataUrls = animOverlayUrls;
+      } else {
+        payload.clearAnimOverlay = true;
+      }
+    }
+
+    return payload;
+  };
+
+  const handleSave = async () => {
+    setBusy(true);
+    try {
+      const payloadConfig: GuiConfig = { ...config, screens };
+      const res = await window.peadded.saveGuiProject(
+        activeProject?.id,
+        payloadConfig,
+        buildMediaPayload(),
+      );
+      setPackIconDirty('unchanged');
+      setBgMediaDirty(false);
+      setAnimOverlayDirty(false);
+      if (res.project.iconDataUrl) setPackIconPreview(res.project.iconDataUrl);
+      onProjectSaved(res.project);
+      onStateRefresh(res.state);
+      onToast(tr(lang, `บันทึกโปรเจกต์ "${res.project.name}" แล้ว`, `Saved project "${res.project.name}"`));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'บันทึกไม่สำเร็จ', 'Failed to save'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExport = async (format: 'mcpack' | 'folder' | 'install_minecraft') => {
+    setBusy(true);
+    try {
+      const payloadConfig: GuiConfig = { ...config, screens };
+      const res = await window.peadded.exportGuiProject({
+        projectId: activeProject?.id,
+        config: payloadConfig,
+        media: buildMediaPayload(),
+        format,
+      });
+      setPackIconDirty('unchanged');
+      setBgMediaDirty(false);
+      setAnimOverlayDirty(false);
+      if (res.result.project.iconDataUrl) setPackIconPreview(res.result.project.iconDataUrl);
+      onProjectSaved(res.result.project);
+      onStateRefresh(res.state);
+      setLastExportPath(res.result.outputPath);
+      onToast(
+        format === 'install_minecraft'
+          ? tr(lang, 'ติดตั้งลง Minecraft แล้ว', 'Installed to Minecraft')
+          : tr(
+              lang,
+              `ส่งออกสำเร็จ (${res.result.fileCount} ไฟล์)`,
+              `Exported successfully (${res.result.fileCount} files)`,
+            ),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr(lang, 'ส่งออกไม่สำเร็จ', 'Export failed');
+      if (!msg.includes('ยกเลิก') && !msg.toLowerCase().includes('cancel')) onToast(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const enabledScreens = GUI_SCREEN_CATALOG.filter((m) => screens[m.id].enabled);
+  const bgType = config.bgMediaType || 'preset';
+  const selectedButtons =
+    selectedWidget && selectedWidget.kind === 'button_group'
+      ? getWidgetLocalizedButtons(activeScreenId, selectedWidget, lang)
+      : [];
+
+  return (
+    <div className="page-wrap">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{tr(lang, 'สร้าง GUI', 'GUI Creator')}</h1>
+          <p className="page-sub">
+            {tr(
+              lang,
+              `แก้ไขได้ครบ ${GUI_SCREEN_CATALOG.length} หน้าจอ ลากด้วยเมาส์ ใส่วิดีโอ/GIF อนิเมชัน Green Screen และตั้งหน้าปลายทางของปุ่ม`,
+              `Edit all ${GUI_SCREEN_CATALOG.length} screens by mouse, add Video/GIF backgrounds, Green Screen animations, and in-game button targets.`,
+            )}
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void handleSave()}>
+            <Save size={15} strokeWidth={1.75} />
+            <span>{tr(lang, 'บันทึก', 'Save')}</span>
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => void handleExport('folder')}
+          >
+            <FolderOutput size={15} strokeWidth={1.75} />
+            <span>{tr(lang, 'ส่งออกโฟลเดอร์', 'Export Folder')}</span>
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => void handleExport('install_minecraft')}
+          >
+            <PackageCheck size={15} strokeWidth={1.75} />
+            <span>{tr(lang, 'ติดตั้งลงเกม', 'Install to Game')}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void handleExport('mcpack')}
+          >
+            <Download size={15} strokeWidth={1.75} />
+            <span>{tr(lang, 'ส่งออก .mcpack', 'Export .mcpack')}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="gui-split">
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="segmented-tabs">
+            <button
+              type="button"
+              className={`segmented-tab ${inspectorTab === 'layout' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('layout')}
+            >
+              <Move size={14} strokeWidth={1.75} />
+              <span>{tr(lang, 'จัดวาง & ปุ่ม', 'Layout & Buttons')}</span>
+            </button>
+            <button
+              type="button"
+              className={`segmented-tab ${inspectorTab === 'theme' ? 'active' : ''}`}
+              onClick={() => setInspectorTab('theme')}
+            >
+              <SlidersHorizontal size={14} strokeWidth={1.75} />
+              <span>{tr(lang, 'ธีม วิดีโอ & Green Screen', 'Theme, Video & FX')}</span>
+            </button>
+          </div>
+
+          {inspectorTab === 'layout' ? (
+            <>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--bg-surface-2)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {pickText(lang, currentScreenMeta.label)}
+                  </span>
+                  <span className="tag tag-neutral" style={{ fontFamily: 'var(--font-mono)' }}>
+                    {currentScreenMeta.bedrockFile}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {pickText(lang, currentScreenMeta.description)}
+                </div>
+                <div className="toggle-row" style={{ padding: '4px 0 0', borderBottom: 'none' }}>
+                  <span>{tr(lang, 'รวมหน้านี้ในแพ็กตอนส่งออก', 'Include this screen in export')}</span>
+                  <input
+                    type="checkbox"
+                    checked={currentScreen.enabled}
+                    onChange={(e) => updateCurrentScreen({ enabled: e.target.checked }, true)}
+                  />
+                </div>
+                <div className="toggle-row" style={{ padding: '4px 0 0', borderBottom: 'none' }}>
+                  <span>{tr(lang, 'ใช้พื้นหลังอนิเมะ/วิดีโอในหน้านี้', 'Use anime/video background')}</span>
+                  <input
+                    type="checkbox"
+                    checked={currentScreen.useAnimeBg}
+                    onChange={(e) => updateCurrentScreen({ useAnimeBg: e.target.checked }, true)}
+                  />
+                </div>
+                <div className="field" style={{ marginTop: 2 }}>
+                  <label className="field-label">
+                    <span>{tr(lang, 'ความมืดฉากหลังหน้านี้', 'Screen Dim Overlay')}</span>
+                    <span>{Math.round(currentScreen.bgAlpha * 100)}%</span>
+                  </label>
+                  <input
+                    type="range"
+                    className="range-input"
+                    min={0}
+                    max={0.9}
+                    step={0.05}
+                    value={currentScreen.bgAlpha}
+                    onChange={(e) => updateCurrentScreen({ bgAlpha: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label">
+                  <span>
+                    {tr(
+                      lang,
+                      `ชิ้นส่วนในหน้านี้ (${currentWidgets.length})`,
+                      `Widgets (${currentWidgets.length})`,
+                    )}
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {tr(lang, 'คลิกเพื่อเลือกหรือซ่อน', 'Click to select or hide')}
+                  </span>
+                </label>
+                <div className="widget-layer-list">
+                  {currentWidgets.map((w) => {
+                    const isSel = selectedWidgetId === w.id;
+                    const wLabel = getWidgetLocalizedLabel(activeScreenId, w, lang);
+                    return (
+                      <div
+                        key={w.id}
+                        className={`widget-layer-row ${isSel ? 'active' : ''}`}
+                        onClick={() => setSelectedWidgetId(w.id)}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 600 }}>{wLabel}</div>
+                          <div style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                            X {w.x}% · Y {w.y}% · {w.w}×{w.h}%
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-btn-plain"
+                          title={
+                            w.visible
+                              ? tr(lang, 'ซ่อนชิ้นส่วนนี้', 'Hide widget')
+                              : tr(lang, 'แสดงชิ้นส่วนนี้', 'Show widget')
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateWidget(w.id, { visible: !w.visible }, true);
+                          }}
+                        >
+                          {w.visible ? (
+                            <Eye size={14} strokeWidth={1.75} />
+                          ) : (
+                            <EyeOff size={14} strokeWidth={1.75} color="var(--text-muted)" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {selectedWidget ? (
+                <div
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    background: 'var(--bg-surface-2)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>
+                      {getWidgetLocalizedLabel(activeScreenId, selectedWidget, lang)}
+                    </span>
+                    <button type="button" className="btn btn-sm" onClick={handleResetWidget}>
+                      <RotateCcw size={12} strokeWidth={1.75} />
+                      <span>{tr(lang, 'รีเซ็ตชิ้นนี้', 'Reset Widget')}</span>
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div className="field">
+                      <label className="field-label">X (%)</label>
+                      <input
+                        type="number"
+                        className="input"
+                        min={0}
+                        max={95}
+                        step={0.5}
+                        value={selectedWidget.x}
+                        onChange={(e) =>
+                          updateWidget(selectedWidget.id, {
+                            x: Math.max(0, Math.min(100 - selectedWidget.w, Number(e.target.value) || 0)),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">Y (%)</label>
+                      <input
+                        type="number"
+                        className="input"
+                        min={0}
+                        max={95}
+                        step={0.5}
+                        value={selectedWidget.y}
+                        onChange={(e) =>
+                          updateWidget(selectedWidget.id, {
+                            y: Math.max(0, Math.min(100 - selectedWidget.h, Number(e.target.value) || 0)),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">{tr(lang, 'กว้าง W (%)', 'Width W (%)')}</label>
+                      <input
+                        type="number"
+                        className="input"
+                        min={8}
+                        max={100}
+                        step={0.5}
+                        value={selectedWidget.w}
+                        onChange={(e) =>
+                          updateWidget(selectedWidget.id, {
+                            w: Math.max(8, Math.min(100 - selectedWidget.x, Number(e.target.value) || 10)),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">{tr(lang, 'สูง H (%)', 'Height H (%)')}</label>
+                      <input
+                        type="number"
+                        className="input"
+                        min={6}
+                        max={100}
+                        step={0.5}
+                        value={selectedWidget.h}
+                        onChange={(e) =>
+                          updateWidget(selectedWidget.id, {
+                            h: Math.max(6, Math.min(100 - selectedWidget.y, Number(e.target.value) || 8)),
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label className="field-label">
+                      <span>{tr(lang, 'ความทึบ', 'Opacity')}</span>
+                      <span>{Math.round(selectedWidget.opacity * 100)}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      className="range-input"
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={selectedWidget.opacity}
+                      onChange={(e) =>
+                        updateWidget(selectedWidget.id, { opacity: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+
+                  {selectedWidget.kind === 'button_group' ? (
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{tr(lang, 'ข้อความปุ่ม & หน้าปลายทางในเกม', 'Button Labels & Target Screens')}</span>
+                        {selectedButtons.length < 6 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ height: 24, padding: '0 8px' }}
+                            onClick={() => {
+                              const next: GuiButtonItem[] = [
+                                ...selectedButtons,
+                                {
+                                  id: `btn_${Date.now()}`,
+                                  label: tr(lang, `ปุ่มใหม่ ${selectedButtons.length + 1}`, `Button ${selectedButtons.length + 1}`),
+                                  action: 'play_screen',
+                                },
+                              ];
+                              updateWidgetButtons(selectedWidget.id, next, true);
+                            }}
+                          >
+                            <Plus size={12} strokeWidth={1.75} />
+                            <span>{tr(lang, 'เพิ่มปุ่ม', 'Add')}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="button-editor-list">
+                        {selectedButtons.map((btn, idx) => (
+                          <div key={btn.id || idx} className="button-editor-row">
+                            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                              <input
+                                className="input"
+                                style={{ height: 32, flex: 1 }}
+                                value={btn.label}
+                                placeholder={tr(lang, 'ข้อความบนปุ่ม', 'Button text')}
+                                onChange={(e) => {
+                                  const next = selectedButtons.map((b, i) =>
+                                    i === idx ? { ...b, label: e.target.value } : b,
+                                  );
+                                  updateWidgetButtons(selectedWidget.id, next);
+                                }}
+                              />
+                              {selectedButtons.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="icon-btn-plain danger"
+                                  title={tr(lang, 'ลบปุ่มนี้', 'Remove button')}
+                                  onClick={() => {
+                                    const next = selectedButtons.filter((_, i) => i !== idx);
+                                    updateWidgetButtons(selectedWidget.id, next, true);
+                                  }}
+                                >
+                                  <Trash2 size={13} strokeWidth={1.75} />
+                                </button>
+                              )}
+                            </div>
+                            <select
+                              className="select"
+                              style={{ height: 30, fontSize: 12 }}
+                              value={btn.action}
+                              onChange={(e) => {
+                                const action = e.target.value as GuiButtonActionId;
+                                const next = selectedButtons.map((b, i) =>
+                                  i === idx ? { ...b, action } : b,
+                                );
+                                updateWidgetButtons(selectedWidget.id, next, true);
+                              }}
+                            >
+                              {GUI_BUTTON_ACTIONS.map((act) => (
+                                <option key={act.id} value={act.id}>
+                                  {tr(lang, 'ไปที่: ', 'Go to: ')}
+                                  {pickText(lang, act.label)}
+                                  {act.bedrockButtonName ? ` (${act.bedrockButtonName})` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    selectedWidget.text !== undefined && (
+                      <div className="field">
+                        <label className="field-label">
+                          {tr(lang, 'ข้อความแสดงผล', 'Display Text')}
+                        </label>
+                        <input
+                          className="input"
+                          value={getWidgetLocalizedText(activeScreenId, selectedWidget, lang)}
+                          onChange={(e) =>
+                            updateWidget(selectedWidget.id, { text: e.target.value })
+                          }
+                        />
+                      </div>
+                    )
+                  )}
+
+                  <div className="field">
+                    <label className="field-label">
+                      <span>{tr(lang, 'สีเฉพาะชิ้นนี้', 'Widget Color')}</span>
+                      {selectedWidget.color && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 22, padding: '0 8px' }}
+                          onClick={() => updateWidget(selectedWidget.id, { color: undefined }, true)}
+                        >
+                          {tr(lang, 'ใช้สีหลัก', 'Use Accent')}
+                        </button>
+                      )}
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <input
+                        type="color"
+                        value={selectedWidget.color || config.accentHex}
+                        onChange={(e) => updateWidget(selectedWidget.id, { color: e.target.value })}
+                        style={{
+                          width: 36,
+                          height: 30,
+                          padding: 2,
+                          borderRadius: 6,
+                          border: '1px solid var(--border-subtle)',
+                          background: 'var(--bg-input)',
+                          cursor: 'pointer',
+                        }}
+                      />
+                      <span style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                        {selectedWidget.color || `${config.accentHex} (${tr(lang, 'สีหลัก', 'Accent')})`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', padding: 8 }}>
+                  {tr(
+                    lang,
+                    'คลิกชิ้นส่วนบนตัวอย่างด้านขวาแล้วลากด้วยเมาส์เพื่อปรับตำแหน่งหรือขนาด',
+                    'Click any element on the right preview and drag to move or resize.',
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Project Cover Image (pack_icon.png) */}
+              <div className="project-icon-picker">
+                <div className="pack-thumb pack-thumb-lg">
+                  {packIconPreview ? (
+                    <img src={packIconPreview} alt={config.packName} />
+                  ) : (
+                    <div
+                      className="pack-thumb-fallback"
+                      style={{ borderColor: config.accentHex, color: config.accentHex }}
+                    >
+                      UI
+                    </div>
+                  )}
+                </div>
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {tr(lang, 'รูปโปรเจกต์ (pack_icon.png)', 'Project Image (pack_icon.png)')}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <label className="btn btn-sm">
+                      <ImagePlus size={13} strokeWidth={1.75} />
+                      <span>{tr(lang, 'เลือกรูปเอง', 'Upload Image')}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          void handleUploadPackIcon(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {config.hasCustomPackIcon && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={handleResetPackIcon}
+                        title={tr(lang, 'ใช้รูปค่าเริ่มต้น', 'Reset to default icon')}
+                      >
+                        <RotateCcw size={12} strokeWidth={1.75} />
+                        <span>{tr(lang, 'รีเซ็ต', 'Reset')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label">{tr(lang, 'ชื่อแพ็ก GUI', 'Pack Name')}</label>
+                <input
+                  className="input"
+                  value={config.packName}
+                  onChange={(e) => patch({ packName: e.target.value })}
+                  placeholder="My NomeDesu Anime UI"
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label">{tr(lang, 'คำอธิบาย', 'Description')}</label>
+                <input
+                  className="input"
+                  value={config.description}
+                  onChange={(e) => patch({ description: e.target.value })}
+                />
+              </div>
+
+              {/* Background Media: Video / GIF / Image */}
+              <div className="media-section-box">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {tr(lang, 'พื้นหลัง: วิดีโอ / GIF / รูปภาพ', 'Background: Video / GIF / Image')}
+                  </span>
+                  {bgType !== 'preset' && (
+                    <span className="tag tag-accent">
+                      {bgType.toUpperCase()}
+                      {bgFrameUrls.length > 1 ? ` · ${bgFrameUrls.length}f` : ''}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {config.bgMediaName
+                    ? config.bgMediaName
+                    : tr(
+                        lang,
+                        'รองรับ .mp4, .webm, .mov, .gif, .png, .jpg (ดึงเฟรมลงแพ็กอัตโนมัติ)',
+                        'Supports .mp4, .webm, .mov, .gif, .png, .jpg (auto-extracts frames).',
+                      )}
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <label className="btn btn-sm" style={{ flex: 1 }}>
+                    {processingBg ? (
+                      <Loader2 size={13} strokeWidth={1.75} className="spin" />
+                    ) : (
+                      <Film size={13} strokeWidth={1.75} />
+                    )}
+                    <span>
+                      {processingBg
+                        ? tr(lang, 'กำลังดึงเฟรม...', 'Extracting frames...')
+                        : bgType !== 'preset'
+                          ? tr(lang, 'เปลี่ยนวิดีโอ / GIF / รูป', 'Replace Video / GIF / Image')
+                          : tr(lang, 'เพิ่มวิดีโอ / GIF / รูป', 'Add Video / GIF / Image')}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,image/gif,image/png,image/jpeg,image/webp"
+                      style={{ display: 'none' }}
+                      disabled={processingBg}
+                      onChange={(e) => {
+                        void handleUploadBgMedia(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {bgType !== 'preset' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleClearBgMedia}
+                      title={tr(lang, 'ลบสื่อพื้นหลัง', 'Clear custom background')}
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Custom Animation (Strict Green Screen Required) */}
+              <div className="media-section-box">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {tr(lang, 'อนิเมชันใส่เอง (ต้องเป็น Green Screen)', 'Custom Animation (Green Screen Only)')}
+                  </span>
+                  {config.customAnimEnabled && animOverlayUrls.length > 0 && (
+                    <span className="tag tag-success">
+                      <CheckCircle2 size={11} strokeWidth={2} />
+                      <span>{animOverlayUrls.length}f</span>
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {config.customAnimName
+                    ? `${config.customAnimName}${greenScreenPercent !== null ? ` (Green ${greenScreenPercent}%)` : ''}`
+                    : tr(
+                        lang,
+                        'อัปโหลดวิดีโอหรือ GIF พื้นหลังสีเขียว (#00FF00) เพื่อตัดพื้นโปร่งใสซ้อนบน GUI',
+                        'Upload a green-screen (#00FF00) Video or GIF to chroma-key transparently over your GUI.',
+                      )}
+                </div>
+
+                {greenScreenError && (
+                  <div className="ai-diag-box err" style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+                    <AlertCircle size={14} strokeWidth={1.75} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{greenScreenError}</span>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <label className="btn btn-sm" style={{ flex: 1 }}>
+                    {processingAnim ? (
+                      <Loader2 size={13} strokeWidth={1.75} className="spin" />
+                    ) : (
+                      <Sparkles size={13} strokeWidth={1.75} />
+                    )}
+                    <span>
+                      {processingAnim
+                        ? tr(lang, 'กำลังตรวจ Green Screen...', 'Checking Green Screen...')
+                        : animOverlayUrls.length > 0
+                          ? tr(lang, 'เปลี่ยนไฟล์ Green Screen', 'Replace Green Screen File')
+                          : tr(lang, 'ใส่ไฟล์ Green Screen', 'Upload Green Screen')}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,image/gif,image/png,image/jpeg,image/webp"
+                      style={{ display: 'none' }}
+                      disabled={processingAnim}
+                      onChange={(e) => {
+                        void handleUploadGreenScreenAnim(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {animOverlayUrls.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleClearGreenScreenAnim}
+                      title={tr(lang, 'ลบอนิเมชัน Green Screen', 'Remove Green Screen animation')}
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                    </button>
+                  )}
+                </div>
+
+                {animOverlayUrls.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                    <div className="toggle-row" style={{ padding: '2px 0' }}>
+                      <span>{tr(lang, 'เปิดแสดงอนิเมชัน Green Screen', 'Show Green Screen overlay')}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.customAnimEnabled)}
+                        onChange={(e) => {
+                          patch({ customAnimEnabled: e.target.checked });
+                          setAnimOverlayDirty(true);
+                        }}
+                      />
+                    </div>
+
+                    {rawGreenFramesRef.current.length > 0 && (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <div className="field">
+                          <label className="field-label">
+                            <span>{tr(lang, 'ความไวตัดเขียว', 'Key Threshold')}</span>
+                            <span>{Math.round((config.chromaKeyThreshold ?? 0.44) * 100)}%</span>
+                          </label>
+                          <input
+                            type="range"
+                            className="range-input"
+                            min={0.18}
+                            max={0.82}
+                            step={0.02}
+                            value={config.chromaKeyThreshold ?? 0.44}
+                            onChange={(e) =>
+                              handleAdjustChromaKey(
+                                Number(e.target.value),
+                                config.chromaKeySmoothness ?? 0.12,
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">
+                            <span>{tr(lang, 'ความเนียนขอบ', 'Edge Feather')}</span>
+                            <span>{Math.round((config.chromaKeySmoothness ?? 0.12) * 100)}%</span>
+                          </label>
+                          <input
+                            type="range"
+                            className="range-input"
+                            min={0.02}
+                            max={0.32}
+                            step={0.02}
+                            value={config.chromaKeySmoothness ?? 0.12}
+                            onChange={(e) =>
+                              handleAdjustChromaKey(
+                                config.chromaKeyThreshold ?? 0.44,
+                                Number(e.target.value),
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <div className="field">
+                        <label className="field-label">
+                          <span>{tr(lang, 'ความเร็วอนิเมชัน', 'Overlay Speed')}</span>
+                          <span>{(config.customAnimFrameDuration ?? 0.05).toFixed(2)}s</span>
+                        </label>
+                        <input
+                          type="range"
+                          className="range-input"
+                          min={0.02}
+                          max={0.18}
+                          step={0.01}
+                          value={config.customAnimFrameDuration ?? 0.05}
+                          onChange={(e) => patch({ customAnimFrameDuration: Number(e.target.value) })}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{tr(lang, 'ขนาดการวาง', 'Overlay Fit')}</label>
+                        <select
+                          className="select"
+                          style={{ height: 30, fontSize: 12 }}
+                          value={config.customAnimFit || 'contain'}
+                          onChange={(e) => patch({ customAnimFit: e.target.value as OverlayFitMode })}
+                        >
+                          <option value="contain">{tr(lang, 'พอดีจอ (Contain)', 'Fit Inside (Contain)')}</option>
+                          <option value="cover">{tr(lang, 'เต็มจอ (Cover)', 'Fill Screen (Cover)')}</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="field">
+                <label className="field-label">
+                  {tr(lang, 'ชุดอนิเมชันสำเร็จรูป (NomeDesu_UI)', 'Built-in Anime Presets (NomeDesu_UI)')}
+                </label>
+                <div className="preset-grid">
+                  {ANIME_PRESET_META.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`preset-btn ${config.animePreset === p.id && bgType === 'preset' ? 'active' : ''}`}
+                      onClick={() => {
+                        if (bgType !== 'preset') {
+                          setBgStaticUrl(undefined);
+                          setBgFrameUrls([]);
+                          setBgMediaDirty(true);
+                        }
+                        patch({
+                          animePreset: p.id,
+                          bgMediaType: 'preset',
+                          bgMediaName: undefined,
+                          useBackgroundAnimation: p.id !== 'static_custom',
+                        });
+                      }}
+                    >
+                      <span>{pickText(lang, p.label)}</span>
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: '50%',
+                          background: p.dot,
+                          flexShrink: 0,
+                        }}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label">
+                  <span>{tr(lang, 'ความเร็วเฟรมพื้นหลัง', 'Background Frame Speed')}</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
+                    {config.frameDuration.toFixed(2)}s ({Math.round(1 / config.frameDuration)} FPS)
+                  </span>
+                </label>
+                <input
+                  type="range"
+                  className="range-input"
+                  min={0.02}
+                  max={0.18}
+                  step={0.01}
+                  value={config.frameDuration}
+                  onChange={(e) => patch({ frameDuration: Number(e.target.value) })}
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label">
+                  <span>{tr(lang, 'จำนวนเฟรมที่ดึง / สร้าง', 'Pack Frame Count')}</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
+                    {tr(lang, `${config.frameCount} เฟรม`, `${config.frameCount} frames`)}
+                  </span>
+                </label>
+                <input
+                  type="range"
+                  className="range-input"
+                  min={6}
+                  max={24}
+                  step={2}
+                  value={config.frameCount}
+                  onChange={(e) => patch({ frameCount: Number(e.target.value) })}
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label">
+                  <span>{tr(lang, 'สีหลักของไอคอนและ Gradient', 'Accent & Gradient Color')}</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
+                    {config.accentHex}
+                  </span>
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <input
+                    type="color"
+                    value={config.accentHex}
+                    onChange={(e) => patch({ accentHex: e.target.value })}
+                    style={{
+                      width: 38,
+                      height: 32,
+                      padding: 2,
+                      borderRadius: 6,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-input)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                  {ACCENT_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => patch({ accentHex: hex })}
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: '50%',
+                        background: hex,
+                        border:
+                          config.accentHex === hex
+                            ? '2px solid var(--text-primary)'
+                            : '1px solid var(--border-strong)',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="field">
+                  <label className="field-label">
+                    <span>{tr(lang, 'ความทึบ Gradient', 'Gradient Opacity')}</span>
+                    <span>{Math.round(config.gradientAlpha * 100)}%</span>
+                  </label>
+                  <input
+                    type="range"
+                    className="range-input"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={config.gradientAlpha}
+                    onChange={(e) => patch({ gradientAlpha: Number(e.target.value) })}
+                  />
+                </div>
+
+                <div className="field">
+                  <label className="field-label">
+                    <span>{tr(lang, 'ความมืดฉากหลัง', 'Backdrop Dim')}</span>
+                    <span>{Math.round(config.blackOverlayAlpha * 100)}%</span>
+                  </label>
+                  <input
+                    type="range"
+                    className="range-input"
+                    min={0}
+                    max={0.95}
+                    step={0.05}
+                    value={config.blackOverlayAlpha}
+                    onChange={(e) => patch({ blackOverlayAlpha: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label">{tr(lang, 'ฟอนต์ NomeDesu_UI', 'NomeDesu_UI Font')}</label>
+                <select
+                  className="select"
+                  value={config.fontType}
+                  onChange={(e) => patch({ fontType: e.target.value as NomeDesuFontType })}
+                >
+                  {FONTS.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="toggle-row">
+                  <span>{tr(lang, 'เปิดแถบ Gradient ด้านซ้าย', 'Left Gradient Renderer')}</span>
+                  <input
+                    type="checkbox"
+                    checked={config.useGradientRenderer}
+                    onChange={(e) => patch({ useGradientRenderer: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span>{tr(lang, 'แสดงพิกัด Chunk', 'Show Chunk Position')}</span>
+                  <input
+                    type="checkbox"
+                    checked={config.enableChunkPosition}
+                    onChange={(e) => patch({ enableChunkPosition: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span>{tr(lang, 'ไฮไลต์ช่องไอเทมที่เลือก', 'Highlight Selected Items')}</span>
+                  <input
+                    type="checkbox"
+                    checked={config.enableHighlightItems}
+                    onChange={(e) => patch({ enableHighlightItems: e.target.checked })}
+                  />
+                </div>
+                <div className="toggle-row">
+                  <span>{tr(lang, 'ซ่อนข้อความ Enchanted ที่รกจอ', 'Hide Cluttered Enchanted Text')}</span>
+                  <input
+                    type="checkbox"
+                    checked={config.hideEnchantedText}
+                    onChange={(e) => patch({ hideEnchantedText: e.target.checked })}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div
+              className="screen-tabs-bar"
+              role="tablist"
+              aria-label={tr(lang, 'เลือกหน้า GUI ที่ต้องการแก้ไข', 'Select GUI Screen')}
+            >
+              {GUI_SCREEN_CATALOG.map((meta) => {
+                const isActive = meta.id === activeScreenId;
+                const isEnabled = screens[meta.id].enabled;
+                return (
+                  <button
+                    key={meta.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`screen-tab-pill ${isActive ? 'active' : ''}`}
+                    onClick={() => handleSelectScreen(meta.id)}
+                  >
+                    <span className={`screen-status-dot ${isEnabled ? 'on' : ''}`} />
+                    <span>{pickText(lang, meta.shortLabel)}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <h2 className="card-title">{pickText(lang, currentScreenMeta.label)}</h2>
+                <span className="tag tag-neutral">
+                  {tr(
+                    lang,
+                    'ลากเพื่อย้าย · ลากมุมเพื่อย่อ/ขยาย · ดับเบิลคลิกปุ่มเพื่อลองเปลี่ยนหน้า',
+                    'Drag to move · Corner to resize · Double-click button to test jump',
+                  )}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showGrid ? 'btn-primary' : ''}`}
+                  onClick={() => setShowGrid((v) => !v)}
+                  title={tr(lang, 'แสดง/ซ่อนเส้นกริด', 'Toggle grid')}
+                >
+                  <Grid size={13} strokeWidth={1.75} />
+                  <span>{tr(lang, 'กริด', 'Grid')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${snapEnabled ? 'btn-primary' : ''}`}
+                  onClick={() => setSnapEnabled((v) => !v)}
+                  title={tr(
+                    lang,
+                    'ดูดติดเส้นกึ่งกลางและกริด (กด Shift ค้างเพื่อลากอิสระ)',
+                    'Snap to center & grid (hold Shift for free drag)',
+                  )}
+                >
+                  <Magnet size={13} strokeWidth={1.75} />
+                  <span>{tr(lang, 'ดูดเส้น', 'Snap')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={undoStack.length === 0}
+                  onClick={handleUndoLayout}
+                >
+                  <Undo2 size={13} strokeWidth={1.75} />
+                  <span>Undo</span>
+                </button>
+                <button type="button" className="btn btn-sm" onClick={handleResetScreen}>
+                  <RotateCcw size={13} strokeWidth={1.75} />
+                  <span>{tr(lang, 'รีเซ็ตหน้านี้', 'Reset Screen')}</span>
+                </button>
+              </div>
+            </div>
+
+            <NomeDesuLivePreview
+              lang={lang}
+              config={config}
+              bgStaticUrl={bgStaticUrl}
+              bgFrameUrls={bgFrameUrls}
+              animOverlayFrameUrls={animOverlayUrls}
+              screenId={activeScreenId}
+              screenLayout={currentScreen}
+              selectedWidgetId={selectedWidgetId}
+              showGrid={showGrid}
+              snapEnabled={snapEnabled}
+              onSelectWidget={(id) => {
+                setSelectedWidgetId(id);
+                if (id) setInspectorTab('layout');
+              }}
+              onChangeWidget={(id, widgetPatch) => updateWidget(id, widgetPatch, false)}
+              onBeforeDragStart={pushUndoSnapshot}
+              onJumpScreen={(targetScreen) => {
+                handleSelectScreen(targetScreen);
+                onToast(
+                  tr(
+                    lang,
+                    `สลับพรีวิวไปที่หน้า ${pickText(lang, getScreenMeta(targetScreen).label)}`,
+                    `Preview jumped to ${pickText(lang, getScreenMeta(targetScreen).label)}`,
+                  ),
+                );
+              }}
+            />
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                {activeProject
+                  ? tr(
+                      lang,
+                      `โปรเจกต์ที่เปิดอยู่: ${activeProject.name} · เปิดใช้งาน ${enabledScreens.length}/${GUI_SCREEN_CATALOG.length} หน้า`,
+                      `Active project: ${activeProject.name} · ${enabledScreens.length}/${GUI_SCREEN_CATALOG.length} screens enabled`,
+                    )
+                  : tr(
+                      lang,
+                      `เปิดใช้งาน ${enabledScreens.length}/${GUI_SCREEN_CATALOG.length} หน้า — กด "บันทึก" เพื่อเก็บลงเครื่อง`,
+                      `${enabledScreens.length}/${GUI_SCREEN_CATALOG.length} screens enabled — click Save to store locally`,
+                    )}
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onNavigate('music_editor')}
+                >
+                  <Music size={14} strokeWidth={1.75} />
+                  <span>{tr(lang, 'แต่งเพลงโปรเจกต์', 'Music Editor')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onNavigate('error_checker')}
+                >
+                  <ShieldAlert size={14} strokeWidth={1.75} />
+                  <span>{tr(lang, 'ตรวจเช็ค Error', 'Error Checker')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="card-compact">
+            <div className="card-title-row" style={{ marginBottom: 10 }}>
+              <span className="card-title" style={{ fontSize: 14 }}>
+                {tr(
+                  lang,
+                  `ไฟล์ที่จะสร้างในแพ็ก (${enabledScreens.length} หน้า)`,
+                  `Generated Pack Files (${enabledScreens.length} screens)`,
+                )}
+              </span>
+              {lastExportPath && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void window.peadded.openPath(lastExportPath)}
+                >
+                  {tr(lang, 'เปิดไฟล์ที่ส่งออกล่าสุด', 'Open Latest Export')}
+                </button>
+              )}
+            </div>
+            <div className="code-snippet">
+{[
+  'manifest.json  (format_version: 2, min_engine_version: [1, 17, 0])',
+  config.hasCustomPackIcon
+    ? `pack_icon.png  (${tr(lang, 'รูปกำหนดเอง', 'custom image')})`
+    : `pack_icon.png  (${tr(lang, 'สร้างอัตโนมัติ', 'auto-generated')})`,
+  'ui/_ui_defs.json',
+  'nomedesu_config/config.json',
+  ...enabledScreens.map((m) => `${m.bedrockFile}  ->  ${m.nomedesuFile}`),
+  bgType === 'video' || bgType === 'gif'
+    ? `nomedesu_background/nomedesu_background_frame/0_frame.png .. ${Math.max(1, bgFrameUrls.length || config.bgMediaFrameCount || config.frameCount) - 1}_frame.png  (${bgType.toUpperCase()})`
+    : bgType === 'image'
+      ? `nomedesu_background/nomedesu_background_static.png  (${tr(lang, 'รูปกำหนดเอง', 'custom image')})`
+      : config.useBackgroundAnimation && config.animePreset !== 'static_custom'
+        ? `nomedesu_background/nomedesu_background_frame/0_frame.png .. ${config.frameCount - 1}_frame.png`
+        : 'nomedesu_background/nomedesu_background_static.png',
+  ...(config.customAnimEnabled && (animOverlayUrls.length > 0 || (config.customAnimFrameCount || 0) > 0)
+    ? [
+        `nomedesu_background/nomedesu_overlay_frame/0_frame.png .. ${Math.max(1, animOverlayUrls.length || config.customAnimFrameCount || 1) - 1}_frame.png  (Green Screen RGBA)`,
+      ]
+    : []),
+].join('\n')}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,38 @@
+{
+  "name": "peadded",
+  "version": "0.3.4",
+  "description": "PEADDED v0.3.4 - Minecraft Bedrock NomeDesu_UI Studio, MCPE Music Studio, Error Checker & AI Agent",
+  "author": "PEADDED",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "icon": "node scripts/make-icon.mjs",
+    "typecheck": "tsc --noEmit",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/build-electron.mjs",
+    "dev": "vite",
+    "start": "npm run build && electron .",
+    "dist": "npm run icon && npm run build && electron-builder --win"
+  },
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "lucide-react": "^0.511.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "wasm-media-encoders": "^0.7.0"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.2.1",
+    "electron": "45.2.3",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.6"
+  }
+}

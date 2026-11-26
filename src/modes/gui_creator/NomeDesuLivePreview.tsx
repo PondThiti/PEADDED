@@ -1,0 +1,742 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  ChevronRight,
+  Compass,
+  Heart,
+  Move,
+  Play,
+  Send,
+  Settings,
+  ShoppingBag,
+  User,
+} from 'lucide-react';
+import {
+  getButtonActionMeta,
+  getScreenMeta,
+  getWidgetLocalizedButtons,
+  getWidgetLocalizedLabel,
+  getWidgetLocalizedText,
+  type GuiScreenId,
+  type GuiScreenLayout,
+  type GuiWidgetLayout,
+} from '../../shared/guiScreens';
+import { pickText, tr } from '../../shared/i18n';
+import type { AppLanguage, GuiConfig } from '../../shared/types';
+
+interface NomeDesuLivePreviewProps {
+  lang: AppLanguage;
+  config: GuiConfig;
+  bgStaticUrl?: string;
+  bgFrameUrls: string[];
+  animOverlayFrameUrls: string[];
+  screenId: GuiScreenId;
+  screenLayout: GuiScreenLayout;
+  selectedWidgetId: string | null;
+  showGrid: boolean;
+  snapEnabled: boolean;
+  onSelectWidget: (widgetId: string | null) => void;
+  onChangeWidget: (widgetId: string, patch: Partial<GuiWidgetLayout>) => void;
+  onBeforeDragStart: () => void;
+  onJumpScreen: (targetScreen: GuiScreenId) => void;
+}
+
+interface DragState {
+  mode: 'move' | 'resize';
+  widgetId: string;
+  startClientX: number;
+  startClientY: number;
+  origX: number;
+  origY: number;
+  origW: number;
+  origH: number;
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const c = hex.replace('#', '');
+  const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c.padEnd(6, '0').slice(0, 6);
+  const n = Number.parseInt(full, 16);
+  if (Number.isNaN(n)) return [59, 130, 246];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function preloadImages(urls: string[]): HTMLImageElement[] {
+  return urls.map((src) => {
+    const img = new Image();
+    img.src = src;
+    return img;
+  });
+}
+
+function drawFitted(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  mode: 'cover' | 'contain',
+): void {
+  if (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) return;
+  const scale =
+    mode === 'cover'
+      ? Math.max(width / img.naturalWidth, height / img.naturalHeight)
+      : Math.min(width / img.naturalWidth, height / img.naturalHeight);
+  const dw = img.naturalWidth * scale;
+  const dh = img.naturalHeight * scale;
+  ctx.drawImage(img, (width - dw) / 2, (height - dh) / 2, dw, dh);
+}
+
+export function NomeDesuLivePreview({
+  lang,
+  config,
+  bgStaticUrl,
+  bgFrameUrls,
+  animOverlayFrameUrls,
+  screenId,
+  screenLayout,
+  selectedWidgetId,
+  showGrid,
+  snapEnabled,
+  onSelectWidget,
+  onChangeWidget,
+  onBeforeDragStart,
+  onJumpScreen,
+}: NomeDesuLivePreviewProps) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [guides, setGuides] = useState<{ xCenter: boolean; yCenter: boolean }>({
+    xCenter: false,
+    yCenter: false,
+  });
+
+  const screenMeta = getScreenMeta(screenId);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const bgImages = preloadImages(bgFrameUrls);
+    const overlayImages = preloadImages(animOverlayFrameUrls);
+    let customImg: HTMLImageElement | null = null;
+    const staticSource = bgStaticUrl || config.customBgDataUrl;
+    if (staticSource) {
+      const img = new Image();
+      img.src = staticSource;
+      customImg = img;
+    }
+
+    const width = 640;
+    const height = 360;
+    canvas.width = width;
+    canvas.height = height;
+
+    const palettes = {
+      sakura_drift: { top: '#1c1524', bottom: '#382235', particle: '#f9b4cb' },
+      night_sky: { top: '#0c1324', bottom: '#172844', particle: '#bfdbfe' },
+      amber_dusk: { top: '#241712', bottom: '#4a2a1b', particle: '#fcd38d' },
+      snow_petals: { top: '#131b26', bottom: '#233144', particle: '#e2effc' },
+      static_custom: { top: '#12161e', bottom: '#1d2432', particle: config.accentHex },
+    };
+
+    const pal = palettes[config.animePreset] || palettes.sakura_drift;
+    const [ar, ag, ab] = parseHexRgb(config.accentHex);
+
+    const particles = Array.from({ length: 28 }, (_, i) => ({
+      x: (i * 47) % width,
+      y: (i * 29) % height,
+      r: i % 4 === 0 ? 4 : 2.5,
+      phase: i * 0.65,
+    }));
+
+    let phase = 0;
+    let elapsedSec = 0;
+    let lastTime = performance.now();
+
+    const drawInGameScene = () => {
+      const sky = ctx.createLinearGradient(0, 0, 0, height * 0.64);
+      sky.addColorStop(0, '#1e3556');
+      sky.addColorStop(1, '#4b7699');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.fillStyle = 'rgba(236, 244, 255, 0.22)';
+      ctx.fillRect(54, 34, 88, 16);
+      ctx.fillRect(280, 48, 110, 18);
+      ctx.fillRect(490, 28, 92, 14);
+
+      ctx.fillStyle = '#2d474f';
+      ctx.fillRect(0, 175, 160, 185);
+      ctx.fillRect(140, 150, 180, 210);
+      ctx.fillRect(300, 168, 190, 192);
+      ctx.fillRect(470, 140, 170, 220);
+
+      ctx.fillStyle = '#3c5e42';
+      ctx.fillRect(0, 225, width, 135);
+      ctx.fillStyle = '#4e774e';
+      ctx.fillRect(0, 225, width, 16);
+
+      if (screenId === 'hud_screen') {
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillRect(width / 2 - 7, height / 2 - 1, 14, 2);
+        ctx.fillRect(width / 2 - 1, height / 2 - 7, 2, 14);
+      }
+    };
+
+    const draw = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      elapsedSec += dt;
+
+      const bgDur = Math.max(0.015, config.frameDuration);
+      const speedScale = 0.04 / bgDur;
+      if (config.useBackgroundAnimation && config.animePreset !== 'static_custom') {
+        phase += dt * speedScale;
+      }
+
+      const hasVideoOrGifBg =
+        (config.bgMediaType === 'video' || config.bgMediaType === 'gif') && bgImages.length > 0;
+
+      if (screenMeta.isInGameOverlay && !screenLayout.useAnimeBg) {
+        drawInGameScene();
+      } else {
+        if (hasVideoOrGifBg) {
+          const frameIdx = Math.floor(elapsedSec / bgDur) % bgImages.length;
+          const img = bgImages[frameIdx];
+          ctx.fillStyle = '#0e1117';
+          ctx.fillRect(0, 0, width, height);
+          drawFitted(ctx, img, width, height, 'cover');
+        } else if (customImg && customImg.complete && customImg.naturalWidth > 0) {
+          drawFitted(ctx, customImg, width, height, 'cover');
+        } else {
+          const grad = ctx.createLinearGradient(0, 0, 0, height);
+          grad.addColorStop(0, pal.top);
+          grad.addColorStop(1, pal.bottom);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, width, height);
+
+          ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.16)`;
+          ctx.beginPath();
+          ctx.moveTo(0, height);
+          for (let x = 0; x <= width; x += 16) {
+            const y =
+              height * 0.72 +
+              Math.sin((x / width) * Math.PI * 3 + phase * 1.4) * 12 +
+              Math.cos((x / width) * Math.PI * 5 - phase) * 5;
+            ctx.lineTo(x, y);
+          }
+          ctx.lineTo(width, height);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Built-in anime particles (only when preset background is active and not overridden by video/GIF)
+        if (!hasVideoOrGifBg && config.useBackgroundAnimation && config.animePreset !== 'static_custom') {
+          for (const p of particles) {
+            const px = (p.x + phase * 44 + Math.sin(phase * 1.6 + p.phase) * 14) % width;
+            const py = (p.y + phase * 34) % height;
+            ctx.save();
+            ctx.translate(px < 0 ? px + width : px, py < 0 ? py + height : py);
+            ctx.rotate(phase + p.phase);
+            ctx.fillStyle = pal.particle;
+            ctx.globalAlpha = 0.78;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, p.r * 1.4, p.r * 0.7, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
+        // Custom Green Screen chroma-keyed transparent animation overlay
+        if (config.customAnimEnabled && overlayImages.length > 0) {
+          const ovDur = Math.max(0.02, config.customAnimFrameDuration || 0.05);
+          const ovIdx = Math.floor(elapsedSec / ovDur) % overlayImages.length;
+          const ovImg = overlayImages[ovIdx];
+          drawFitted(
+            ctx,
+            ovImg,
+            width,
+            height,
+            config.customAnimFit === 'cover' ? 'cover' : 'contain',
+          );
+        }
+
+        if (config.useGradientRenderer) {
+          const leftGrad = ctx.createLinearGradient(0, 0, width * 0.5, 0);
+          leftGrad.addColorStop(
+            0,
+            `rgba(${Math.round(ar * 0.25)}, ${Math.round(ag * 0.25)}, ${Math.round(ab * 0.25)}, ${config.gradientAlpha})`,
+          );
+          leftGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = leftGrad;
+          ctx.fillRect(0, 0, width * 0.52, height);
+        }
+      }
+
+      const overlayAlpha = screenMeta.isInGameOverlay
+        ? screenLayout.bgAlpha
+        : Math.max(screenLayout.bgAlpha * 0.5, config.blackOverlayAlpha * 0.45);
+      if (overlayAlpha > 0.01) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(0.85, overlayAlpha).toFixed(2)})`;
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    animOverlayFrameUrls,
+    bgFrameUrls,
+    bgStaticUrl,
+    config.accentHex,
+    config.animePreset,
+    config.bgMediaType,
+    config.blackOverlayAlpha,
+    config.customAnimEnabled,
+    config.customAnimFit,
+    config.customAnimFrameDuration,
+    config.customBgDataUrl,
+    config.frameDuration,
+    config.gradientAlpha,
+    config.useBackgroundAnimation,
+    config.useGradientRenderer,
+    screenId,
+    screenLayout.bgAlpha,
+    screenLayout.useAnimeBg,
+    screenMeta.isInGameOverlay,
+  ]);
+
+  const startPointerInteraction = (
+    e: React.PointerEvent<HTMLElement>,
+    widget: GuiWidgetLayout,
+    mode: 'move' | 'resize',
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectWidget(widget.id);
+    onBeforeDragStart();
+    dragRef.current = {
+      mode,
+      widgetId: widget.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: widget.x,
+      origY: widget.y,
+      origW: widget.w,
+      origH: widget.h,
+    };
+    setDraggingId(widget.id);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    const stage = stageRef.current;
+    if (!drag || !stage) return;
+
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
+    const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
+    const shouldSnap = snapEnabled && !e.shiftKey;
+
+    if (drag.mode === 'move') {
+      let nextX = Math.max(0, Math.min(100 - drag.origW, drag.origX + dxPct));
+      let nextY = Math.max(0, Math.min(100 - drag.origH, drag.origY + dyPct));
+
+      let xCenter = false;
+      let yCenter = false;
+
+      if (shouldSnap) {
+        const centerX = nextX + drag.origW / 2;
+        const centerY = nextY + drag.origH / 2;
+        if (Math.abs(centerX - 50) <= 1.4) {
+          nextX = 50 - drag.origW / 2;
+          xCenter = true;
+        } else {
+          nextX = Math.round(nextX);
+        }
+        if (Math.abs(centerY - 50) <= 1.4) {
+          nextY = 50 - drag.origH / 2;
+          yCenter = true;
+        } else {
+          nextY = Math.round(nextY);
+        }
+      }
+
+      setGuides({ xCenter, yCenter });
+      onChangeWidget(drag.widgetId, { x: round1(nextX), y: round1(nextY) });
+    } else {
+      let nextW = Math.max(8, Math.min(100 - drag.origX, drag.origW + dxPct));
+      let nextH = Math.max(6, Math.min(100 - drag.origY, drag.origH + dyPct));
+      if (shouldSnap) {
+        nextW = Math.round(nextW);
+        nextH = Math.round(nextH);
+      }
+      onChangeWidget(drag.widgetId, { w: round1(nextW), h: round1(nextH) });
+    }
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current = null;
+    setDraggingId(null);
+    setGuides({ xCenter: false, yCenter: false });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!selectedWidgetId) return;
+    const w = screenLayout.widgets[selectedWidgetId];
+    if (!w) return;
+    const step = e.shiftKey ? 0.5 : 1;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      onChangeWidget(w.id, { x: round1(Math.max(0, w.x - step)) });
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      onChangeWidget(w.id, { x: round1(Math.min(100 - w.w, w.x + step)) });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      onChangeWidget(w.id, { y: round1(Math.max(0, w.y - step)) });
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      onChangeWidget(w.id, { y: round1(Math.min(100 - w.h, w.y + step)) });
+    }
+  };
+
+  const fontStack =
+    config.fontType === 'ComicRelief'
+      ? '"Comic Sans MS", cursive, sans-serif'
+      : config.fontType === 'Nunito'
+        ? '"Nunito", "Inter", sans-serif'
+        : 'var(--font-sans)';
+
+  const renderWidgetBody = (w: GuiWidgetLayout) => {
+    const accent = w.color || config.accentHex;
+    const localizedText = getWidgetLocalizedText(screenId, w, lang);
+    const items = localizedText.split('|').filter(Boolean);
+
+    switch (w.kind) {
+      case 'title': {
+        const displayTitle =
+          screenId === 'start_screen' && (!w.text || w.text === 'NomeDesu UI')
+            ? config.packName || 'NomeDesu UI'
+            : items[0];
+        return (
+          <div className="widget-inner-title">
+            <div style={{ fontSize: 16, fontWeight: 700, color: accent, lineHeight: 1.15 }}>
+              {displayTitle}
+            </div>
+            <div style={{ fontSize: 10, color: '#cbd5e1', marginTop: 2 }}>
+              v{config.version.join('.')} · {config.fontType}
+            </div>
+          </div>
+        );
+      }
+
+      case 'button_group': {
+        const btns = getWidgetLocalizedButtons(screenId, w, lang);
+        return (
+          <div className="widget-inner-stack">
+            {btns.map((btn, idx) => {
+              const actionMeta = getButtonActionMeta(btn.action);
+              const targetHint = pickText(lang, actionMeta.shortTarget);
+              return (
+                <div
+                  key={btn.id || idx}
+                  className="nomedesu-btn-mock"
+                  onDoubleClick={(e) => {
+                    if (actionMeta.previewScreen) {
+                      e.stopPropagation();
+                      onJumpScreen(actionMeta.previewScreen);
+                    }
+                  }}
+                  title={
+                    actionMeta.previewScreen
+                      ? tr(
+                          lang,
+                          `ดับเบิลคลิกเพื่อทดสอบไปที่ ${pickText(lang, actionMeta.label)}`,
+                          `Double-click to preview ${pickText(lang, actionMeta.label)}`,
+                        )
+                      : pickText(lang, actionMeta.label)
+                  }
+                  style={{
+                    height: 'auto',
+                    flex: 1,
+                    minHeight: 22,
+                    padding: '2px 8px',
+                    fontSize: 11,
+                    borderColor: idx === 0 ? accent : 'rgba(255,255,255,0.16)',
+                    background: idx === 0 ? 'rgba(15, 20, 30, 0.88)' : 'rgba(18, 22, 30, 0.72)',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden' }}>
+                    {idx === 0 ? (
+                      <Play size={11} strokeWidth={1.75} color={accent} />
+                    ) : idx === 1 ? (
+                      <Settings size={11} strokeWidth={1.75} color={accent} />
+                    ) : (
+                      <ShoppingBag size={11} strokeWidth={1.75} color={accent} />
+                    )}
+                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {btn.label}
+                    </span>
+                  </span>
+                  <span className="btn-target-mini">
+                    {btn.action !== 'none' && (
+                      <>
+                        <ArrowRight size={9} strokeWidth={2} />
+                        <span>{targetHint}</span>
+                      </>
+                    )}
+                    {btn.action === 'none' && <ChevronRight size={11} strokeWidth={1.75} />}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case 'hotbar':
+        return (
+          <div className="widget-inner-hotbar">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+              <div style={{ display: 'flex', gap: 2 }}>
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <Heart key={i} size={9} strokeWidth={2} color="#ef4444" fill="#ef4444" />
+                ))}
+              </div>
+              <div style={{ fontSize: 9, fontFamily: 'var(--font-mono)', color: '#86efac' }}>LV 24</div>
+            </div>
+            <div
+              style={{
+                height: 3,
+                borderRadius: 2,
+                background: 'rgba(15,20,28,0.8)',
+                overflow: 'hidden',
+                marginBottom: 4,
+              }}
+            >
+              <div style={{ width: '68%', height: '100%', background: '#22c55e' }} />
+            </div>
+            <div className="hotbar-slots">
+              {Array.from({ length: 9 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="hotbar-slot"
+                  style={{
+                    borderColor: i === 0 ? accent : 'rgba(255,255,255,0.2)',
+                    background: i === 0 ? 'rgba(59,130,246,0.22)' : 'rgba(14,18,26,0.78)',
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        );
+
+      case 'coords':
+        return (
+          <div className="widget-inner-badge" style={{ justifyContent: 'flex-start', gap: 6 }}>
+            <Compass size={12} strokeWidth={1.75} color={accent} />
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>{items[0]}</span>
+          </div>
+        );
+
+      case 'avatar':
+        return (
+          <div className="widget-inner-avatar">
+            <div
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 8,
+                background: 'rgba(255,255,255,0.08)',
+                border: `1px solid ${accent}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <User size={17} strokeWidth={1.75} color={accent} />
+            </div>
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: '#e2e8f0' }}>{items[0]}</span>
+          </div>
+        );
+
+      case 'grid':
+        return (
+          <div className="widget-inner-panel">
+            <div style={{ fontSize: 10, fontWeight: 600, color: accent, marginBottom: 4 }}>{items[0]}</div>
+            <div className="inv-grid-mock">
+              {Array.from({ length: 18 }).map((_, i) => (
+                <div key={i} className="inv-cell-mock" />
+              ))}
+            </div>
+          </div>
+        );
+
+      case 'chat_box':
+        return (
+          <div className="widget-inner-panel" style={{ gap: 3 }}>
+            {items.map((line, i) => (
+              <div
+                key={i}
+                style={{
+                  fontSize: 10,
+                  color: '#e2e8f0',
+                  background: 'rgba(10,14,20,0.45)',
+                  padding: '2px 5px',
+                  borderRadius: 4,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {line}
+              </div>
+            ))}
+          </div>
+        );
+
+      case 'input_bar':
+        return (
+          <div className="widget-inner-badge" style={{ justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 10.5, color: '#94a3b8' }}>{items[0]}</span>
+            <Send size={12} strokeWidth={1.75} color={accent} />
+          </div>
+        );
+
+      case 'progress_bar':
+        return (
+          <div className="widget-inner-badge" style={{ padding: '4px 6px' }}>
+            <div
+              style={{
+                width: '100%',
+                height: 10,
+                borderRadius: 99,
+                background: 'rgba(15, 20, 30, 0.9)',
+                border: '1px solid rgba(255,255,255,0.16)',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ width: '64%', height: '100%', background: accent }} />
+            </div>
+          </div>
+        );
+
+      case 'badge':
+        return (
+          <div className="widget-inner-badge">
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: '#e2e8f0' }}>{items[0]}</span>
+          </div>
+        );
+
+      default:
+        return (
+          <div className="widget-inner-panel">
+            {items.map((line, idx) => (
+              <div
+                key={idx}
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: idx === 0 ? 600 : 400,
+                  color: idx === 0 ? accent : '#cbd5e1',
+                  padding: '3px 6px',
+                  borderRadius: 4,
+                  background: idx === 0 ? 'transparent' : 'rgba(255,255,255,0.05)',
+                }}
+              >
+                {line}
+              </div>
+            ))}
+          </div>
+        );
+    }
+  };
+
+  const widgets = Object.values(screenLayout.widgets);
+
+  return (
+    <div
+      ref={stageRef}
+      tabIndex={0}
+      className={`gui-preview-stage interactive-stage ${showGrid ? 'with-grid' : ''}`}
+      style={{ fontFamily: fontStack }}
+      onPointerDown={() => onSelectWidget(null)}
+      onKeyDown={handleKeyDown}
+    >
+      <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
+
+      {showGrid && <div className="stage-grid-overlay" aria-hidden="true" />}
+      {guides.xCenter && <div className="stage-guide-v" aria-hidden="true" />}
+      {guides.yCenter && <div className="stage-guide-h" aria-hidden="true" />}
+
+      {!screenLayout.enabled && (
+        <div className="stage-disabled-banner">
+          {tr(
+            lang,
+            'หน้านี้ถูกปิดไว้ (จะไม่ถูกรวมตอนส่งออก) — เปิดสวิตช์ด้านซ้ายเพื่อรวมในแพ็ก',
+            'This screen is disabled (excluded on export) — toggle it on in the left panel to include.',
+          )}
+        </div>
+      )}
+
+      {widgets.map((w) => {
+        if (!w.visible) return null;
+        const isSelected = selectedWidgetId === w.id;
+        const isDragging = draggingId === w.id;
+        const label = getWidgetLocalizedLabel(screenId, w, lang);
+        return (
+          <div
+            key={w.id}
+            className={`draggable-widget ${isSelected ? 'selected' : ''} ${isDragging ? 'dragging' : ''}`}
+            style={{
+              left: `${w.x}%`,
+              top: `${w.y}%`,
+              width: `${w.w}%`,
+              height: `${w.h}%`,
+              opacity: w.opacity,
+            }}
+            onPointerDown={(e) => startPointerInteraction(e, w, 'move')}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            title={tr(lang, `${label} — ลากด้วยเมาส์เพื่อย้ายตำแหน่ง`, `${label} — Drag with mouse to reposition`)}
+          >
+            {isSelected && (
+              <div className="widget-coord-pill">
+                <Move size={10} strokeWidth={2} />
+                <span>
+                  {label} · {w.x}%, {w.y}% ({w.w}×{w.h}%)
+                </span>
+              </div>
+            )}
+
+            {renderWidgetBody(w)}
+
+            {isSelected && (
+              <div
+                className="widget-resize-handle"
+                onPointerDown={(e) => startPointerInteraction(e, w, 'resize')}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                title={tr(lang, 'ลากมุมนี้เพื่อปรับขนาด', 'Drag corner to resize')}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

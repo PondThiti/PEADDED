@@ -1,0 +1,41 @@
+appId: com.peadded.minecraft.installer
+productName: PEADDED
+copyright: Copyright © 2026 PEADDED
+npmRebuild: false
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+  - "!node_modules/**"
+extraResources:
+  - from: assets/icon.svg
+    to: icon.svg
+  - from: build/icon.png
+    to: icon.png
+  - from: build/icon.ico
+    to: icon.ico
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: "${productName} Setup ${version}.${ext}"
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PEADDED
+  uninstallDisplayName: "PEADDED v0.3.4"
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  include: build/installer.nsh
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
