@@ -189,7 +189,7 @@ function createWindow(): void {
     minWidth: 1020,
     minHeight: 660,
     frame: false,
-    title: 'PEADDED v0.3.5',
+    title: 'PEADDED v0.3.6',
     backgroundColor: settings.theme === 'light' ? '#f5f6f8' : '#0e1014',
     icon: getIconPath(),
     webPreferences: {

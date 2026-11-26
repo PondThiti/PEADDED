@@ -32,7 +32,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: PEADDED
-  uninstallDisplayName: "PEADDED v0.3.5"
+  uninstallDisplayName: "PEADDED v0.3.6"
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico

@@ -102,7 +102,7 @@ export function applyAutoFixesToFolder(
       format_version: 2,
       header: {
         name: path.basename(targetDir) || 'PEADDED GUI Pack',
-        description: 'Resource Pack generated/repaired by PEADDED v0.3.5',
+        description: 'Resource Pack generated/repaired by PEADDED v0.3.6',
         uuid: crypto.randomUUID(),
         version: [1, 0, 0],
         min_engine_version: [1, 17, 0],

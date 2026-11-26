@@ -980,29 +980,41 @@ textarea {
   color: var(--text-secondary);
 }
 
-.dashboard-split {
-  display: grid;
-  grid-template-columns: 1.35fr 1fr;
+.dashboard-stack {
+  display: flex;
+  flex-direction: column;
   gap: var(--sp-5);
-  align-items: start;
+}
+
+.quick-launch-card {
+  container-type: inline-size;
 }
 
 .quick-launch-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--sp-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+@container (max-width: 520px) {
+  .quick-launch-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .launch-card {
-  padding: var(--sp-4);
+  width: 100%;
+  min-height: 68px;
+  padding: 16px 20px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-2);
   cursor: pointer;
   text-align: left;
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
   transition: border-color var(--ease-fast), background var(--ease-fast);
 }
 
@@ -1011,22 +1023,43 @@ textarea {
   background: var(--bg-hover);
 }
 
-.launch-card-head {
+.launch-card-main {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.launch-card-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
   color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .launch-card-title {
-  font-size: var(--text-base);
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.launch-card-desc {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
+.launch-card-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color var(--ease-fast), transform var(--ease-fast);
+}
+
+.launch-card:hover .launch-card-arrow {
+  color: var(--accent);
+  transform: translate(2px, -2px);
 }
 
 .activity-list {
@@ -2162,7 +2195,6 @@ textarea {
   .stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
-  .dashboard-split,
   .gui-split,
   .mcpe-music-split,
   .addon-grid {

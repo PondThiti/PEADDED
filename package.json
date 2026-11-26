@@ -1,7 +1,7 @@
 {
   "name": "peadded",
-  "version": "0.3.5",
-  "description": "PEADDED v0.3.5 - Minecraft Bedrock NomeDesu_UI Studio, MCPE Music Studio, Error Checker & AI Agent",
+  "version": "0.3.6",
+  "description": "PEADDED v0.3.6 - Minecraft Bedrock NomeDesu_UI Studio, MCPE Music Studio, Error Checker & AI Agent",
   "author": "PEADDED",
   "main": "dist-electron/main.js",
   "scripts": {

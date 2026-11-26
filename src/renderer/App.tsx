@@ -107,7 +107,7 @@ export function App() {
   if (!appState) {
     return (
       <div className="signin-screen">
-        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Loading PEADDED v0.3.5...</div>
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Loading PEADDED v0.3.6...</div>
       </div>
     );
   }

@@ -149,7 +149,7 @@ function rebuildPackMetadata(db: PersistedMcpeMusicDb): void {
     format_version: 2,
     header: {
       name: db.packName,
-      description: `MCPE Music Replacement Pack (${db.replacements.length} tracks) built with PEADDED v0.3.5`,
+      description: `MCPE Music Replacement Pack (${db.replacements.length} tracks) built with PEADDED v0.3.6`,
       uuid: db.headerUuid,
       version: [1, 0, 0],
       min_engine_version: [1, 17, 0],

@@ -69,7 +69,7 @@ interface GuiCreatorModeProps {
 
 const DEFAULT_CONFIG: GuiConfig = {
   packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.5',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.6',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],

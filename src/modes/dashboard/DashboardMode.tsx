@@ -30,41 +30,12 @@ interface DashboardModeProps {
 
 const QUICK_LAUNCH: Array<{
   mode: ModeId;
-  desc: { th: string; en: string };
   icon: typeof Layers;
 }> = [
-  {
-    mode: 'gui_creator',
-    desc: {
-      th: 'แก้ GUI ครบ 10 หน้า ลากด้วยเมาส์ ใส่วิดีโอ/GIF อนิเมชัน Green Screen และตั้งหน้าปลายทางของปุ่ม',
-      en: 'Edit all 10 screens by mouse, add Video/GIF backgrounds, Green Screen animations, and button targets.',
-    },
-    icon: Layers,
-  },
-  {
-    mode: 'mcpe_music',
-    desc: {
-      th: 'แทนที่เพลงไหนในเกม MCPE ก็ได้ทันที พร้อมปุ่ม Reset รายเพลงและทั้งหมดกันพลาด',
-      en: 'Replace any Minecraft Bedrock soundtrack or disc with per-track & global Reset + Undo.',
-    },
-    icon: Disc3,
-  },
-  {
-    mode: 'music_editor',
-    desc: {
-      th: 'เลือกเปลี่ยนหรือไม่เปลี่ยนเพลงในโปรเจกต์ GUI ตัดช่วง ปรับ Loop และแปลงเป็น .ogg',
-      en: 'Choose to replace or keep GUI project music, trim waveform, loop, and encode to .ogg.',
-    },
-    icon: Music,
-  },
-  {
-    mode: 'error_checker',
-    desc: {
-      th: 'สแกน JSON UI, manifest และเสียง พร้อมขั้นตอนแก้และแก้ไขอัตโนมัติ',
-      en: 'Scan JSON UI, manifest, and audio files with step-by-step fixes and Fix All + Undo.',
-    },
-    icon: ShieldAlert,
-  },
+  { mode: 'gui_creator', icon: Layers },
+  { mode: 'mcpe_music', icon: Disc3 },
+  { mode: 'music_editor', icon: Music },
+  { mode: 'error_checker', icon: ShieldAlert },
 ];
 
 export function DashboardMode({
@@ -128,8 +99,8 @@ export function DashboardMode({
         </div>
       </section>
 
-      <section className="dashboard-split">
-        <div className="card">
+      <section className="dashboard-stack">
+        <div className="card quick-launch-card">
           <div className="card-title-row">
             <h2 className="card-title">{tr(lang, 'ทางลัดโหมด', 'Quick Launch')}</h2>
             <span className="tag tag-neutral">{tr(lang, '4 โหมดหลัก', '4 Core Modes')}</span>
@@ -144,12 +115,13 @@ export function DashboardMode({
                   className="launch-card"
                   onClick={() => onNavigate(item.mode)}
                 >
-                  <div className="launch-card-head">
-                    <Icon size={18} strokeWidth={1.75} />
-                    <ArrowUpRight size={15} strokeWidth={1.75} />
+                  <div className="launch-card-main">
+                    <div className="launch-card-icon">
+                      <Icon size={20} strokeWidth={1.75} />
+                    </div>
+                    <div className="launch-card-title">{pickText(lang, MODE_LABELS[item.mode])}</div>
                   </div>
-                  <div className="launch-card-title">{pickText(lang, MODE_LABELS[item.mode])}</div>
-                  <div className="launch-card-desc">{pickText(lang, item.desc)}</div>
+                  <ArrowUpRight className="launch-card-arrow" size={17} strokeWidth={1.75} />
                 </button>
               );
             })}
