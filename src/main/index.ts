@@ -54,6 +54,13 @@ import {
   writeNomeDesuProjectFiles,
 } from './nomedesuGenerator';
 import { resolveActiveProfile } from './minecraftPaths';
+import { readVanillaDiscTextures } from './brarchiveReader';
+import { getVanillaGameDataSnapshot, readVanillaUiFileContent } from './vanillaUiExtractor';
+import {
+  enableMinecraftContentLog,
+  getMinecraftContentLogStatus,
+  readAndParseContentLogFile,
+} from './contentLogReader';
 import {
   extractArchiveToFolder,
   listInstalledResourcePacks,
@@ -639,20 +646,50 @@ function registerIpcHandlers(): void {
     if (!project) throw new Error(tr(lang, 'ไม่พบโปรเจกต์ที่เลือก', 'Selected project not found'));
 
     const slotFileMap: Record<MusicSlotId, string> = {
-      'custom.music.0': 'nomedesu_res/nomedesu_music/nomedesu_music_0.ogg',
-      'custom.music.1': 'nomedesu_res/nomedesu_music/nomedesu_music_1.ogg',
-      'custom.music.2': 'nomedesu_res/nomedesu_music/nomedesu_music_2.ogg',
-      'custom.music.3': 'nomedesu_res/nomedesu_music/nomedesu_music_3.ogg',
+      'custom.music.0': 'sounds/nomedesu_music/nomedesu_music_0.ogg',
+      'custom.music.1': 'sounds/nomedesu_music/nomedesu_music_1.ogg',
+      'custom.music.2': 'sounds/nomedesu_music/nomedesu_music_2.ogg',
+      'custom.music.3': 'sounds/nomedesu_music/nomedesu_music_3.ogg',
       'music.menu': 'sounds/music/menu/menu_custom.ogg',
       'music.game': 'sounds/music/game/game_custom.ogg',
     };
 
+    // If user moved an edited track to another slot, clean up the old slot's audio file
+    if (payload.previousSlot && payload.previousSlot !== payload.slot) {
+      const prevTrack = project.tracks.find((t) => t.slot === payload.previousSlot);
+      if (prevTrack) {
+        const prevFull = path.join(project.dirPath, prevTrack.relativePath);
+        if (fs.existsSync(prevFull)) {
+          try {
+            fs.unlinkSync(prevFull);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    // Also remove any legacy nomedesu_res/nomedesu_music file if updating the same slot
+    const existingSameSlot = project.tracks.find((t) => t.slot === payload.slot);
     const relativePath = slotFileMap[payload.slot];
+    if (existingSameSlot && existingSameSlot.relativePath !== relativePath) {
+      const oldFull = path.join(project.dirPath, existingSameSlot.relativePath);
+      if (fs.existsSync(oldFull)) {
+        try {
+          fs.unlinkSync(oldFull);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const fullAudioPath = path.join(project.dirPath, relativePath);
     fs.mkdirSync(path.dirname(fullAudioPath), { recursive: true });
     fs.writeFileSync(fullAudioPath, Buffer.from(payload.oggBytes));
 
-    const nextTracks = project.tracks.filter((t) => t.slot !== payload.slot);
+    const nextTracks = project.tracks.filter(
+      (t) => t.slot !== payload.slot && (!payload.previousSlot || t.slot !== payload.previousSlot),
+    );
     nextTracks.push({
       slot: payload.slot,
       fileName: payload.fileName,
@@ -680,7 +717,7 @@ function registerIpcHandlers(): void {
     const saved = upsertProject(project);
     incrementStat('musicEditedCount', 1);
     pushActivity({
-      title: tr(lang, `แทนที่เพลง: ${payload.fileName}`, `Replaced track: ${payload.fileName}`),
+      title: tr(lang, `บันทึกเพลง: ${payload.fileName}`, `Saved track: ${payload.fileName}`),
       detail: tr(
         lang,
         `ช่อง ${payload.slot} ในโปรเจกต์ ${project.name}`,
@@ -696,6 +733,20 @@ function registerIpcHandlers(): void {
     });
 
     return { project: saved, state: buildAppStateSnapshot() };
+  });
+
+  ipcMain.handle('music:readAudio', (_e, projectId: string, slot: MusicSlotId) => {
+    const project = findProject(projectId);
+    if (!project) return null;
+    const target = project.tracks.find((t) => t.slot === slot);
+    if (!target) return null;
+    const fullPath = path.join(project.dirPath, target.relativePath);
+    if (!fs.existsSync(fullPath)) return null;
+    try {
+      return new Uint8Array(fs.readFileSync(fullPath));
+    } catch {
+      return null;
+    }
   });
 
   ipcMain.handle('music:remove', (_e, projectId: string, slot: MusicSlotId) => {
@@ -729,6 +780,19 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mcpeMusic:state', () => {
     const { resourcePacksDir } = resolveActiveProfile(getSettings());
     return getMcpeMusicState(resourcePacksDir);
+  });
+
+  ipcMain.handle('mcpeMusic:discTextures', () => {
+    return readVanillaDiscTextures();
+  });
+
+  // Vanilla Game Data (Settings + All Game UI Templates)
+  ipcMain.handle('game:vanillaData', () => {
+    return getVanillaGameDataSnapshot();
+  });
+
+  ipcMain.handle('game:readVanillaUi', (_e, relPath: string) => {
+    return readVanillaUiFileContent(relPath);
   });
 
   ipcMain.handle('mcpeMusic:setIcon', (_e, iconDataUrl: string | null) => {
@@ -979,6 +1043,38 @@ function registerIpcHandlers(): void {
       });
     }
     return { restoredCount, report, state: buildAppStateSnapshot() };
+  });
+
+  ipcMain.handle('checker:contentLogStatus', () => {
+    const { activeProfile } = resolveActiveProfile(getSettings());
+    return getMinecraftContentLogStatus(activeProfile);
+  });
+
+  ipcMain.handle('checker:enableContentLog', () => {
+    const { activeProfile } = resolveActiveProfile(getSettings());
+    return enableMinecraftContentLog(activeProfile);
+  });
+
+  ipcMain.handle('checker:readContentLog', (_e, filePath?: string) => {
+    if (filePath) {
+      return readAndParseContentLogFile(filePath);
+    }
+    const { activeProfile } = resolveActiveProfile(getSettings());
+    const st = getMinecraftContentLogStatus(activeProfile);
+    if (!st.latestLogPath) return null;
+    return { filePath: st.latestLogPath, entries: st.latestEntries };
+  });
+
+  ipcMain.handle('checker:pickContentLog', async () => {
+    const lang = currentLang();
+    if (!mainWindow) return null;
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: tr(lang, 'เลือกไฟล์ ContentLog ของ Minecraft Bedrock', 'Select Minecraft Bedrock ContentLog file'),
+      properties: ['openFile'],
+      filters: [{ name: 'Log / Text', extensions: ['txt', 'log'] }],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    return picked.filePaths[0];
   });
 
   // AI Providers

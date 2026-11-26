@@ -412,38 +412,65 @@ export function applyAutoFixesToFolder(
     }
   }
 
-  // 6. Fix sounds/sound_definitions.json missing stream: true
-  if (rulesPresent.has('sound-missing-stream')) {
+  // 6. Fix sounds/sound_definitions.json schema wrapper & missing stream: true
+  if (rulesPresent.has('sound-definitions-schema') || rulesPresent.has('sound-missing-stream')) {
     const soundPath = path.join(targetDir, 'sounds/sound_definitions.json');
     if (fs.existsSync(soundPath)) {
       try {
         const raw = fs.readFileSync(soundPath, 'utf8');
-        const parsed = JSON.parse(removeTrailingCommas(stripJsonComments(raw))) as Record<
+        let parsed = JSON.parse(removeTrailingCommas(stripJsonComments(raw))) as Record<
           string,
           unknown
         >;
+        let changed = false;
+        if (
+          rulesPresent.has('sound-definitions-schema') &&
+          !(typeof parsed.sound_definitions === 'object' && parsed.sound_definitions !== null)
+        ) {
+          const inner: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k !== 'format_version') inner[k] = v;
+          }
+          parsed = { format_version: '1.14.0', sound_definitions: inner };
+          details.push(
+            tr(
+              lang,
+              'อัปเกรด sounds/sound_definitions.json เป็นโครงสร้าง format_version 1.14.0',
+              'Upgraded sounds/sound_definitions.json to format_version 1.14.0 wrapper',
+            ),
+          );
+          appliedCount++;
+          changed = true;
+        }
         const root =
           (parsed.sound_definitions as Record<string, unknown> | undefined) ?? parsed;
         let touched = 0;
-        for (const [soundId, def] of Object.entries(root)) {
-          if (soundId === 'format_version' || !def || typeof def !== 'object') continue;
-          const sounds = (def as { sounds?: unknown[] }).sounds;
-          if (!Array.isArray(sounds)) continue;
-          for (const item of sounds) {
-            if (typeof item === 'object' && item !== null) {
-              const obj = item as { name?: string; stream?: boolean; load_on_low_memory?: boolean };
-              if (
-                (soundId.includes('music') || (obj.name && obj.name.includes('music'))) &&
-                obj.stream !== true
-              ) {
-                obj.stream = true;
-                obj.load_on_low_memory = true;
-                touched++;
+        if (rulesPresent.has('sound-missing-stream')) {
+          for (const [soundId, def] of Object.entries(root)) {
+            if (soundId === 'format_version' || !def || typeof def !== 'object') continue;
+            const sounds = (def as { sounds?: unknown[] }).sounds;
+            if (!Array.isArray(sounds)) continue;
+            for (const item of sounds) {
+              if (typeof item === 'object' && item !== null) {
+                const obj = item as { name?: string; stream?: boolean; load_on_low_memory?: boolean };
+                if (
+                  (soundId.includes('music') || (obj.name && obj.name.includes('music'))) &&
+                  obj.stream !== true
+                ) {
+                  obj.stream = true;
+                  obj.load_on_low_memory = true;
+                  touched++;
+                }
               }
             }
           }
         }
         if (touched > 0) {
+          details.push(`เปิด stream: true ให้รายการเพลง ${touched} รายการ`);
+          appliedCount += touched;
+          changed = true;
+        }
+        if (changed) {
           writeTargetFile(
             targetDir,
             'sounds/sound_definitions.json',
@@ -451,8 +478,38 @@ export function applyAutoFixesToFolder(
             backedUp,
             changedFiles,
           );
-          details.push(`เปิด stream: true ให้รายการเพลง ${touched} รายการ`);
-          appliedCount += touched;
+        }
+      } catch {
+        // skip
+      }
+    }
+  }
+
+  // 6b. Fix known renamed vanilla control override (hud_player -> hud_player_renderer)
+  if (rulesPresent.has('ui-unknown-vanilla-control')) {
+    const hudPath = path.join(targetDir, 'ui/hud_screen.json');
+    if (fs.existsSync(hudPath)) {
+      try {
+        const raw = fs.readFileSync(hudPath, 'utf8');
+        const parsed = JSON.parse(removeTrailingCommas(stripJsonComments(raw))) as Record<string, unknown>;
+        if ('hud_player' in parsed && !('hud_player_renderer' in parsed)) {
+          parsed.hud_player_renderer = parsed.hud_player;
+          delete parsed.hud_player;
+          writeTargetFile(
+            targetDir,
+            'ui/hud_screen.json',
+            JSON.stringify(parsed, null, 2),
+            backedUp,
+            changedFiles,
+          );
+          details.push(
+            tr(
+              lang,
+              'เปลี่ยน hud_player เป็น hud_player_renderer ใน ui/hud_screen.json',
+              'Renamed hud_player to hud_player_renderer in ui/hud_screen.json',
+            ),
+          );
+          appliedCount++;
         }
       } catch {
         // skip

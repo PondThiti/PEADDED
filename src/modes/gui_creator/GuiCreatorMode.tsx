@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   CheckCircle2,
   Download,
   Eye,
@@ -9,8 +12,10 @@ import {
   FolderOutput,
   Grid,
   ImagePlus,
+  Layers,
   Loader2,
   Magnet,
+  Monitor,
   Move,
   Music,
   PackageCheck,
@@ -19,9 +24,12 @@ import {
   Save,
   ShieldAlert,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Trash2,
+  Type,
   Undo2,
+  Upload,
 } from 'lucide-react';
 import {
   createDefaultScreenLayout,
@@ -29,26 +37,36 @@ import {
   getScreenMeta,
   getWidgetLocalizedButtons,
   getWidgetLocalizedLabel,
+  getWidgetLocalizedSubtitle,
   getWidgetLocalizedText,
   GUI_BUTTON_ACTIONS,
   GUI_SCREEN_CATALOG,
+  GUI_SCREEN_CATEGORIES,
   mergeScreenLayouts,
   type GuiButtonActionId,
   type GuiButtonItem,
+  type GuiScreenCategory,
   type GuiScreenId,
   type GuiScreenLayout,
+  type GuiWidgetKind,
   type GuiWidgetLayout,
 } from '../../shared/guiScreens';
 import { ANIME_PRESET_META, pickText, tr } from '../../shared/i18n';
 import type {
   AppLanguage,
+  CustomFontEntry,
+  CustomVanillaUiOverride,
   GuiButtonStyle,
   GuiConfig,
   GuiMediaPayload,
+  GuiTextAlign,
+  GuiTextDirection,
+  LoadingLogoMode,
   ModeId,
   NomeDesuFontType,
   OverlayFitMode,
   ProjectRecord,
+  VanillaGameDataSnapshot,
 } from '../../shared/types';
 import {
   extractAndValidateGreenScreen,
@@ -62,6 +80,7 @@ import {
   type RawFrameBuffer,
 } from '../../renderer/utils/mediaProcessor';
 import { NomeDesuLivePreview } from './NomeDesuLivePreview';
+import { VanillaUiLibraryModal } from './VanillaUiLibraryModal';
 
 interface GuiCreatorModeProps {
   lang: AppLanguage;
@@ -99,6 +118,16 @@ const DEFAULT_CONFIG: GuiConfig = {
   customAnimFit: 'contain',
   chromaKeyThreshold: 0.44,
   chromaKeySmoothness: 0.12,
+  customFonts: [],
+  defaultTextAlign: 'left',
+  defaultTextDirection: 'ltr',
+  loadingLogoMode: 'default',
+  loadingLogoText: 'MINECRAFT',
+  loadingLogoColor: '#ffffff',
+  loadingLogoAlign: 'center',
+  loadingLogoFontScale: 2.2,
+  hasCustomLoadingLogo: false,
+  customUiOverrides: {},
   screens: createDefaultScreenLayouts(),
 };
 
@@ -116,10 +145,78 @@ const BUTTON_STYLES: Array<{ id: GuiButtonStyle; labelTh: string; labelEn: strin
   { id: 'minimal', labelTh: 'แถบโปร่งใสเรียบหรู (Minimal)', labelEn: 'Minimal Transparent Bar' },
 ];
 
-function normalizeUiFontChoice(raw?: NomeDesuFontType): NomeDesuFontType {
+const TEXT_ALIGNABLE_KINDS = new Set<GuiWidgetKind>([
+  'title',
+  'logo',
+  'button_group',
+  'panel',
+  'settings_list',
+  'badge',
+  'coords',
+  'chat_box',
+  'input_bar',
+]);
+
+function normalizeUiFontChoice(
+  raw?: NomeDesuFontType,
+  customFonts?: CustomFontEntry[],
+): NomeDesuFontType {
+  if (raw && customFonts?.some((f) => f.fontName === raw)) return raw;
   if (raw === 'default' || raw === 'ComicRelief') return 'default';
   if (raw === 'MinecraftTen' || raw === 'SamsungOne700') return 'MinecraftTen';
   return 'smooth';
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+async function normalizeLoadingLogoFile(file: File, lang: AppLanguage): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(new Error(tr(lang, 'ไม่สามารถอ่านไฟล์รูปโลโก้ได้', 'Could not decode logo image')));
+      el.src = url;
+    });
+    const maxW = 1024;
+    const maxH = 512;
+    const scale = Math.min(1, maxW / Math.max(1, img.naturalWidth), maxH / Math.max(1, img.naturalHeight));
+    const w = Math.max(16, Math.round(img.naturalWidth * scale));
+    const h = Math.max(16, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/png');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function parseVersionString(
+  raw: string,
+  fallback: [number, number, number],
+): [number, number, number] {
+  const parts = raw
+    .trim()
+    .split('.')
+    .map((s) => Number.parseInt(s, 10));
+  if (parts.length >= 1 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    return [parts[0] ?? fallback[0], parts[1] ?? 0, parts[2] ?? 0];
+  }
+  return fallback;
 }
 
 function formatFrameSpeed(durationSec: number): string {
@@ -144,6 +241,8 @@ function hydrateConfig(raw?: GuiConfig): GuiConfig {
   return {
     ...DEFAULT_CONFIG,
     ...base,
+    customFonts: Array.isArray(base.customFonts) ? base.customFonts : [],
+    customUiOverrides: base.customUiOverrides ? { ...base.customUiOverrides } : {},
     screens: mergeScreenLayouts(base.screens),
   };
 }
@@ -157,7 +256,11 @@ export function GuiCreatorMode({
   onToast,
 }: GuiCreatorModeProps) {
   const [config, setConfig] = useState<GuiConfig>(() => hydrateConfig(activeProject?.guiConfig));
+  const [versionInput, setVersionInput] = useState<string>(
+    () => (activeProject?.guiConfig?.version || DEFAULT_CONFIG.version).join('.'),
+  );
   const [activeScreenId, setActiveScreenId] = useState<GuiScreenId>('start_screen');
+  const [screenCategory, setScreenCategory] = useState<GuiScreenCategory | 'all'>('all');
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>('main_buttons');
   const [inspectorTab, setInspectorTab] = useState<'layout' | 'theme'>('layout');
   const [showGrid, setShowGrid] = useState(true);
@@ -168,11 +271,23 @@ export function GuiCreatorMode({
     activeProject?.lastExportPath || null,
   );
 
+  // Vanilla Minecraft Bedrock data (real settings catalog, 189+ UI files, official title.png)
+  const [vanillaGameData, setVanillaGameData] = useState<VanillaGameDataSnapshot | null>(null);
+  const [activeSettingsCatId, setActiveSettingsCatId] = useState<string>('');
+  const [showVanillaLibrary, setShowVanillaLibrary] = useState(false);
+
   // Loaded / uploaded media state (kept out of persisted JSON store for low RAM & fast load)
   const [packIconPreview, setPackIconPreview] = useState<string | undefined>(
     activeProject?.iconDataUrl,
   );
   const [packIconDirty, setPackIconDirty] = useState<'unchanged' | 'set' | 'reset'>('unchanged');
+
+  const [loadingLogoPreview, setLoadingLogoPreview] = useState<string | undefined>(undefined);
+  const [loadingLogoDirty, setLoadingLogoDirty] = useState<'unchanged' | 'set' | 'reset'>('unchanged');
+
+  const [customFontUrls, setCustomFontUrls] = useState<Record<string, string>>({});
+  const [pendingFontFiles, setPendingFontFiles] = useState<Array<{ fileName: string; base64: string }>>([]);
+  const [removedFontFiles, setRemovedFontFiles] = useState<string[]>([]);
 
   const [bgStaticUrl, setBgStaticUrl] = useState<string | undefined>(undefined);
   const [bgFrameUrls, setBgFrameUrls] = useState<string[]>([]);
@@ -190,6 +305,25 @@ export function GuiCreatorMode({
   const rawGreenFramesRef = useRef<RawFrameBuffer[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
+    void window.peadded
+      .getVanillaGameData()
+      .then((data) => {
+        if (cancelled) return;
+        setVanillaGameData(data);
+        if (data.settingsCatalog.length > 0) {
+          setActiveSettingsCatId((prev) => prev || data.settingsCatalog[0].id);
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (bgReextractTimerRef.current !== null) {
         window.clearTimeout(bgReextractTimerRef.current);
@@ -205,11 +339,18 @@ export function GuiCreatorMode({
     bgExtractSeqRef.current += 1;
     bgSourceFileRef.current = null;
     setProcessingBg(false);
-    setConfig(hydrateConfig(activeProject?.guiConfig));
+    const hydrated = hydrateConfig(activeProject?.guiConfig);
+    setConfig(hydrated);
+    setVersionInput(hydrated.version.join('.'));
     setLastExportPath(activeProject?.lastExportPath || null);
     setUndoStack([]);
     setPackIconPreview(activeProject?.iconDataUrl);
     setPackIconDirty('unchanged');
+    setLoadingLogoPreview(undefined);
+    setLoadingLogoDirty('unchanged');
+    setCustomFontUrls({});
+    setPendingFontFiles([]);
+    setRemovedFontFiles([]);
     setBgMediaDirty(false);
     setAnimOverlayDirty(false);
     setGreenScreenError(null);
@@ -220,6 +361,8 @@ export function GuiCreatorMode({
       const targetProjectId = activeProject.id;
       void window.peadded.loadGuiProjectMedia(targetProjectId).then((loaded) => {
         if (loaded.packIconDataUrl) setPackIconPreview(loaded.packIconDataUrl);
+        if (loaded.loadingLogoDataUrl) setLoadingLogoPreview(loaded.loadingLogoDataUrl);
+        if (loaded.customFontDataUrls) setCustomFontUrls(loaded.customFontDataUrls);
         setBgStaticUrl(loaded.bgStaticDataUrl);
         setBgFrameUrls(loaded.bgFramesDataUrls);
         setAnimOverlayUrls(loaded.animOverlayFramesDataUrls);
@@ -616,12 +759,154 @@ export function GuiCreatorMode({
     });
   };
 
+  const handleUploadLoadingLogo = async (file?: File) => {
+    if (!file) return;
+    try {
+      const normalized = await normalizeLoadingLogoFile(file, lang);
+      setLoadingLogoPreview(normalized);
+      setLoadingLogoDirty('set');
+      patch({
+        loadingLogoMode: 'image',
+        loadingLogoImageName: file.name,
+        hasCustomLoadingLogo: true,
+      });
+      onToast(
+        tr(
+          lang,
+          `อัปโหลดรูปโลโก้หน้าโหลด "${file.name}" แล้ว`,
+          `Loaded loading-screen logo "${file.name}"`,
+        ),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'อ่านรูปไม่สำเร็จ', 'Failed to read logo'));
+    }
+  };
+
+  const handleResetLoadingLogo = () => {
+    setLoadingLogoPreview(undefined);
+    setLoadingLogoDirty('reset');
+    patch({
+      loadingLogoMode: 'default',
+      loadingLogoImageName: undefined,
+      hasCustomLoadingLogo: false,
+    });
+  };
+
+  const handleImportCustomFont = async (file?: File) => {
+    if (!file) return;
+    const extMatch = file.name.match(/\.(ttf|otf)$/i);
+    if (!extMatch) {
+      onToast(tr(lang, 'กรุณาเลือกไฟล์ฟอนต์ .ttf หรือ .otf เท่านั้น', 'Please select a .ttf or .otf font file'));
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (buf.length < 16) {
+        onToast(tr(lang, 'ไฟล์ฟอนต์ว่างหรือไม่ถูกต้อง', 'Font file is empty or invalid'));
+        return;
+      }
+      const ext = extMatch[1].toLowerCase();
+      const rawBase = file.name.replace(/\.(ttf|otf)$/i, '');
+      const cleanStem = rawBase.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'custom_font';
+      const existing = config.customFonts || [];
+      let suffix = '';
+      let counter = 1;
+      while (
+        existing.some(
+          (f) =>
+            f.fileName.toLowerCase() === `${cleanStem}${suffix}.${ext}`.toLowerCase() ||
+            f.fontName.toLowerCase() === `custom_${cleanStem}${suffix}`.toLowerCase(),
+        )
+      ) {
+        counter += 1;
+        suffix = `_${counter}`;
+      }
+      const finalFileName = `${cleanStem}${suffix}.${ext}`;
+      const finalFontName = `Custom_${cleanStem}${suffix}`.replace(/[^A-Za-z0-9_]/g, '_');
+      const base64 = uint8ArrayToBase64(buf);
+      const mime = ext === 'otf' ? 'font/otf' : 'font/ttf';
+      const dataUrl = `data:${mime};base64,${base64}`;
+
+      const entry: CustomFontEntry = {
+        id: `font_${Date.now()}`,
+        name: rawBase,
+        fileName: finalFileName,
+        fontName: finalFontName,
+      };
+
+      setCustomFontUrls((prev) => ({ ...prev, [finalFontName]: dataUrl }));
+      setPendingFontFiles((prev) => [
+        ...prev.filter((f) => f.fileName !== finalFileName),
+        { fileName: finalFileName, base64 },
+      ]);
+      setRemovedFontFiles((prev) => prev.filter((name) => name !== finalFileName));
+
+      patch({
+        customFonts: [...existing, entry],
+        fontType: finalFontName,
+      });
+      onToast(
+        tr(
+          lang,
+          `นำเข้าฟอนต์ "${rawBase}" และเปิดใช้งานแล้ว (รองรับในเกมผ่าน font_metadata.json)`,
+          `Imported font "${rawBase}" and set as active font`,
+        ),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'นำเข้าฟอนต์ไม่สำเร็จ', 'Failed to import font'));
+    }
+  };
+
+  const handleRemoveCustomFont = (entry: CustomFontEntry) => {
+    const nextFonts = (config.customFonts || []).filter((f) => f.id !== entry.id);
+    setCustomFontUrls((prev) => {
+      const copy = { ...prev };
+      delete copy[entry.fontName];
+      return copy;
+    });
+    setPendingFontFiles((prev) => prev.filter((f) => f.fileName !== entry.fileName));
+    setRemovedFontFiles((prev) => (prev.includes(entry.fileName) ? prev : [...prev, entry.fileName]));
+    patch({
+      customFonts: nextFonts,
+      ...(config.fontType === entry.fontName ? { fontType: 'smooth' } : {}),
+    });
+    onToast(tr(lang, `ลบฟอนต์ "${entry.name}" แล้ว`, `Removed font "${entry.name}"`));
+  };
+
+  const handleSaveVanillaOverride = (relPath: string, override: CustomVanillaUiOverride) => {
+    patch({
+      customUiOverrides: {
+        ...(config.customUiOverrides || {}),
+        [relPath]: override,
+      },
+    });
+  };
+
+  const handleRemoveVanillaOverride = (relPath: string) => {
+    const next = { ...(config.customUiOverrides || {}) };
+    delete next[relPath];
+    patch({ customUiOverrides: next });
+  };
+
   const buildMediaPayload = (): GuiMediaPayload => {
     const payload: GuiMediaPayload = {};
     if (packIconDirty === 'set' && packIconPreview) {
       payload.packIconDataUrl = packIconPreview;
     } else if (packIconDirty === 'reset') {
       payload.packIconDataUrl = null;
+    }
+
+    if (loadingLogoDirty === 'set' && loadingLogoPreview) {
+      payload.loadingLogoDataUrl = loadingLogoPreview;
+    } else if (loadingLogoDirty === 'reset') {
+      payload.loadingLogoDataUrl = null;
+    }
+
+    if (pendingFontFiles.length > 0) {
+      payload.customFontFiles = pendingFontFiles;
+    }
+    if (removedFontFiles.length > 0) {
+      payload.removedFontFiles = removedFontFiles;
     }
 
     if (bgMediaDirty) {
@@ -655,6 +940,9 @@ export function GuiCreatorMode({
         buildMediaPayload(),
       );
       setPackIconDirty('unchanged');
+      setLoadingLogoDirty('unchanged');
+      setPendingFontFiles([]);
+      setRemovedFontFiles([]);
       setBgMediaDirty(false);
       setAnimOverlayDirty(false);
       if (res.project.iconDataUrl) setPackIconPreview(res.project.iconDataUrl);
@@ -679,6 +967,9 @@ export function GuiCreatorMode({
         format,
       });
       setPackIconDirty('unchanged');
+      setLoadingLogoDirty('unchanged');
+      setPendingFontFiles([]);
+      setRemovedFontFiles([]);
       setBgMediaDirty(false);
       setAnimOverlayDirty(false);
       if (res.result.project.iconDataUrl) setPackIconPreview(res.result.project.iconDataUrl);
@@ -703,6 +994,21 @@ export function GuiCreatorMode({
   };
 
   const enabledScreens = GUI_SCREEN_CATALOG.filter((m) => screens[m.id].enabled);
+  const filteredScreens = useMemo(
+    () =>
+      screenCategory === 'all'
+        ? GUI_SCREEN_CATALOG
+        : GUI_SCREEN_CATALOG.filter((m) => m.category === screenCategory),
+    [screenCategory],
+  );
+  const customFonts = config.customFonts || [];
+  const activeCustomOverrides = useMemo(
+    () =>
+      Object.values(config.customUiOverrides || {}).filter(
+        (o) => o && o.enabled && o.jsonText.trim().length > 0,
+      ),
+    [config.customUiOverrides],
+  );
   const bgType = config.bgMediaType || 'preset';
   const isAnimatedBgMedia = bgType === 'video' || bgType === 'gif';
   const isStaticBgImage = bgType === 'image';
@@ -744,6 +1050,178 @@ export function GuiCreatorMode({
     selectedWidget && selectedWidget.kind === 'button_group'
       ? getWidgetLocalizedButtons(activeScreenId, selectedWidget, lang)
       : [];
+
+  const renderLoadingLogoEditor = () => {
+    const mode: LoadingLogoMode = config.loadingLogoMode || 'default';
+    return (
+      <div className="media-section-box" style={{ gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+            {tr(lang, 'โลโก้ Minecraft หน้าโหลดเข้าเกม', 'Loading Screen Minecraft Logo')}
+          </span>
+          <span className="tag tag-accent" style={{ fontSize: 10 }}>
+            {mode.toUpperCase()}
+          </span>
+        </div>
+
+        <div className="align-btn-group">
+          {(
+            [
+              { id: 'default', th: 'ดั้งเดิม', en: 'Default' },
+              { id: 'image', th: 'รูปเอง', en: 'Image' },
+              { id: 'text', th: 'ข้อความ', en: 'Text' },
+              { id: 'hidden', th: 'ซ่อน', en: 'Hide' },
+            ] as Array<{ id: LoadingLogoMode; th: string; en: string }>
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`align-btn ${mode === opt.id ? 'active' : ''}`}
+              onClick={() => patch({ loadingLogoMode: opt.id })}
+            >
+              {tr(lang, opt.th, opt.en)}
+            </button>
+          ))}
+        </div>
+
+        {mode === 'image' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {loadingLogoPreview && (
+              <div
+                style={{
+                  height: 54,
+                  borderRadius: 6,
+                  background: 'rgba(10,14,22,0.75)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 4,
+                }}
+              >
+                <img
+                  src={loadingLogoPreview}
+                  alt="Custom Loading Logo"
+                  style={{ maxHeight: '100%', maxWidth: '100%', objectFit: 'contain' }}
+                />
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 6 }}>
+              <label className="btn btn-sm" style={{ flex: 1 }}>
+                <ImagePlus size={13} strokeWidth={1.75} />
+                <span>
+                  {loadingLogoPreview
+                    ? tr(lang, 'เปลี่ยนรูปโลโก้ (.png/.webp)', 'Replace Logo Image')
+                    : tr(lang, 'อัปโหลดรูปโลโก้ (.png โปร่งใสแนะนำ)', 'Upload Logo Image (PNG)')}
+                </span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    void handleUploadLoadingLogo(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {(loadingLogoPreview || config.hasCustomLoadingLogo) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleResetLoadingLogo}
+                  title={tr(lang, 'ลบรูปโลโก้', 'Clear logo image')}
+                >
+                  <Trash2 size={13} strokeWidth={1.75} />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {mode === 'text' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="field">
+              <label className="field-label">{tr(lang, 'ข้อความโลโก้หน้าโหลด', 'Custom Logo Text')}</label>
+              <input
+                className="input"
+                value={config.loadingLogoText ?? 'MINECRAFT'}
+                onChange={(e) => patch({ loadingLogoText: e.target.value })}
+                placeholder="MINECRAFT"
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div className="field">
+                <label className="field-label">{tr(lang, 'สีข้อความ', 'Text Color')}</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <input
+                    type="color"
+                    value={config.loadingLogoColor || '#ffffff'}
+                    onChange={(e) => patch({ loadingLogoColor: e.target.value })}
+                    style={{
+                      width: 34,
+                      height: 28,
+                      padding: 2,
+                      borderRadius: 6,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-input)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                  <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                    {config.loadingLogoColor || '#ffffff'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label">
+                  <span>{tr(lang, 'ขนาด', 'Scale')}</span>
+                  <span>{(config.loadingLogoFontScale ?? 2.2).toFixed(1)}x</span>
+                </label>
+                <input
+                  type="range"
+                  className="range-input"
+                  min={1.0}
+                  max={3.4}
+                  step={0.1}
+                  value={config.loadingLogoFontScale ?? 2.2}
+                  onChange={(e) => patch({ loadingLogoFontScale: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {mode !== 'hidden' && (
+          <div className="field">
+            <label className="field-label">{tr(lang, 'การจัดตำแหน่งโลโก้', 'Logo Alignment')}</label>
+            <div className="align-btn-group">
+              {(['left', 'center', 'right'] as GuiTextAlign[]).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  className={`align-btn ${(config.loadingLogoAlign || 'center') === a ? 'active' : ''}`}
+                  onClick={() => patch({ loadingLogoAlign: a })}
+                >
+                  {a === 'left' && <AlignLeft size={12} />}
+                  {a === 'center' && <AlignCenter size={12} />}
+                  {a === 'right' && <AlignRight size={12} />}
+                  <span>
+                    {a === 'left'
+                      ? tr(lang, 'ซ้าย', 'Left')
+                      : a === 'center'
+                        ? tr(lang, 'กลาง', 'Center')
+                        : tr(lang, 'ขวา', 'Right')}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="page-wrap">
@@ -1133,21 +1611,165 @@ export function GuiCreatorMode({
                         ))}
                       </div>
                     </div>
+                  ) : selectedWidget.kind === 'logo' ? (
+                    renderLoadingLogoEditor()
                   ) : (
-                    selectedWidget.text !== undefined && (
+                    <>
+                      {selectedWidget.text !== undefined && selectedWidget.kind !== 'settings_list' && (
+                        <div className="field">
+                          <label className="field-label">
+                            {tr(lang, 'ข้อความแสดงผล', 'Display Text')}
+                          </label>
+                          <input
+                            className="input"
+                            value={getWidgetLocalizedText(activeScreenId, selectedWidget, lang)}
+                            onChange={(e) =>
+                              updateWidget(selectedWidget.id, { text: e.target.value })
+                            }
+                          />
+                        </div>
+                      )}
+
+                      {selectedWidget.kind === 'title' && (
+                        <div className="field">
+                          <label className="field-label">
+                            <span>{tr(lang, 'ข้อความรอง / เครดิต (แก้ไขหรือลบได้)', 'Subtitle / Credit (Editable)')}</span>
+                            {getWidgetLocalizedSubtitle(activeScreenId, selectedWidget, lang) !== '' && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ height: 22, padding: '0 8px' }}
+                                onClick={() => updateWidget(selectedWidget.id, { subtitle: '' }, true)}
+                              >
+                                {tr(lang, 'ลบข้อความรอง', 'Clear')}
+                              </button>
+                            )}
+                          </label>
+                          <input
+                            className="input"
+                            value={
+                              activeScreenId === 'start_screen' &&
+                              (selectedWidget.subtitle === undefined ||
+                                selectedWidget.subtitle === 'v1.0.0 · PEADDED Creator')
+                                ? `v${config.version.join('.')} · ${config.author || 'NomeDesu UI'}`
+                                : getWidgetLocalizedSubtitle(activeScreenId, selectedWidget, lang)
+                            }
+                            placeholder={tr(lang, 'เว้นว่างไว้เพื่อซ่อนข้อความรอง', 'Leave blank to hide subtitle')}
+                            onChange={(e) =>
+                              updateWidget(selectedWidget.id, { subtitle: e.target.value })
+                            }
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {TEXT_ALIGNABLE_KINDS.has(selectedWidget.kind) && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
                       <div className="field">
                         <label className="field-label">
-                          {tr(lang, 'ข้อความแสดงผล', 'Display Text')}
+                          <span>{tr(lang, 'การจัดแนวข้อความ', 'Text Alignment')}</span>
+                          {selectedWidget.textAlign && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
+                              onClick={() => updateWidget(selectedWidget.id, { textAlign: undefined }, true)}
+                            >
+                              {tr(lang, 'ตามธีม', 'Theme')}
+                            </button>
+                          )}
                         </label>
-                        <input
-                          className="input"
-                          value={getWidgetLocalizedText(activeScreenId, selectedWidget, lang)}
-                          onChange={(e) =>
-                            updateWidget(selectedWidget.id, { text: e.target.value })
-                          }
-                        />
+                        <div className="align-btn-group">
+                          {(['left', 'center', 'right'] as GuiTextAlign[]).map((a) => {
+                            const cur = selectedWidget.textAlign || config.defaultTextAlign || 'left';
+                            return (
+                              <button
+                                key={a}
+                                type="button"
+                                className={`align-btn ${cur === a ? 'active' : ''}`}
+                                onClick={() => updateWidget(selectedWidget.id, { textAlign: a }, true)}
+                              >
+                                {a === 'left' && <AlignLeft size={12} />}
+                                {a === 'center' && <AlignCenter size={12} />}
+                                {a === 'right' && <AlignRight size={12} />}
+                                <span>
+                                  {a === 'left'
+                                    ? tr(lang, 'ซ้าย', 'Left')
+                                    : a === 'center'
+                                      ? tr(lang, 'กลาง', 'Center')
+                                      : tr(lang, 'ขวา', 'Right')}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    )
+
+                      <div className="field">
+                        <label className="field-label">{tr(lang, 'ทิศทางการเรียงข้อความ', 'Text Direction')}</label>
+                        <div className="align-btn-group">
+                          {(
+                            [
+                              { id: 'ltr', th: 'ซ้าย → ขวา (LTR)', en: 'Left → Right (LTR)' },
+                              { id: 'rtl', th: 'ขวา → ซ้าย (RTL)', en: 'Right → Left (RTL)' },
+                            ] as Array<{ id: GuiTextDirection; th: string; en: string }>
+                          ).map((d) => {
+                            const cur = selectedWidget.textDirection || config.defaultTextDirection || 'ltr';
+                            return (
+                              <button
+                                key={d.id}
+                                type="button"
+                                className={`align-btn ${cur === d.id ? 'active' : ''}`}
+                                onClick={() => updateWidget(selectedWidget.id, { textDirection: d.id }, true)}
+                              >
+                                {tr(lang, d.th, d.en)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <label className="field-label">{tr(lang, 'ฟอนต์เฉพาะชิ้นนี้', 'Widget Font')}</label>
+                        <select
+                          className="select"
+                          style={{ height: 30, fontSize: 12 }}
+                          value={selectedWidget.fontType || ''}
+                          onChange={(e) =>
+                            updateWidget(
+                              selectedWidget.id,
+                              { fontType: e.target.value || undefined },
+                              true,
+                            )
+                          }
+                        >
+                          <option value="">
+                            {tr(lang, 'ใช้ฟอนต์หลักของแพ็ก', 'Use Pack Default Font')}
+                          </option>
+                          {BEDROCK_FONTS.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {tr(lang, f.labelTh, f.labelEn)}
+                            </option>
+                          ))}
+                          {customFonts.map((cf) => (
+                            <option key={cf.id} value={cf.fontName}>
+                              ★ {cf.name} ({cf.fileName})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
                   )}
 
                   <div className="field">
@@ -1262,6 +1884,35 @@ export function GuiCreatorMode({
                   onChange={(e) => patch({ description: e.target.value })}
                 />
               </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 96px', gap: 8 }}>
+                <div className="field">
+                  <label className="field-label">
+                    {tr(lang, 'ชื่อผู้สร้าง / เครดิต', 'Author / Credit')}
+                  </label>
+                  <input
+                    className="input"
+                    value={config.author}
+                    placeholder={tr(lang, 'เว้นว่างได้', 'Optional')}
+                    onChange={(e) => patch({ author: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">{tr(lang, 'เวอร์ชัน', 'Version')}</label>
+                  <input
+                    className="input"
+                    value={versionInput}
+                    placeholder="1.0.0"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVersionInput(val);
+                      patch({ version: parseVersionString(val, config.version) });
+                    }}
+                  />
+                </div>
+              </div>
+
+              {renderLoadingLogoEditor()}
 
               {/* Background Media: Video / GIF / Image */}
               <div className="media-section-box">
@@ -1775,19 +2426,167 @@ export function GuiCreatorMode({
                 </select>
               </div>
 
-              <div className="field">
-                <label className="field-label">{tr(lang, 'ฟอนต์ในเกม Minecraft Bedrock', 'Minecraft Bedrock Font')}</label>
-                <select
-                  className="select"
-                  value={normalizeUiFontChoice(config.fontType)}
-                  onChange={(e) => patch({ fontType: e.target.value as NomeDesuFontType })}
-                >
-                  {BEDROCK_FONTS.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {tr(lang, f.labelTh, f.labelEn)}
-                    </option>
-                  ))}
-                </select>
+              {/* Fonts & Real Text Alignment */}
+              <div className="media-section-box" style={{ gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Type size={13} strokeWidth={1.8} />
+                    <span>{tr(lang, 'ฟอนต์ & การจัดแนวข้อความ', 'Fonts & Text Alignment')}</span>
+                  </span>
+                  {customFonts.length > 0 && (
+                    <span className="tag tag-accent" style={{ fontSize: 10 }}>
+                      +{customFonts.length} {tr(lang, 'ฟอนต์เอง', 'custom')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="field">
+                  <label className="field-label">{tr(lang, 'ฟอนต์หลักของแพ็ก', 'Active Pack Font')}</label>
+                  <select
+                    className="select"
+                    value={normalizeUiFontChoice(config.fontType, customFonts)}
+                    onChange={(e) => patch({ fontType: e.target.value as NomeDesuFontType })}
+                  >
+                    <optgroup label={tr(lang, 'ฟอนต์มาตรฐานในเกม', 'Built-in Bedrock Fonts')}>
+                      {BEDROCK_FONTS.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {tr(lang, f.labelTh, f.labelEn)}
+                        </option>
+                      ))}
+                    </optgroup>
+                    {customFonts.length > 0 && (
+                      <optgroup label={tr(lang, 'ฟอนต์ที่นำเข้าเอง (.ttf/.otf)', 'Imported Custom Fonts')}>
+                        {customFonts.map((cf) => (
+                          <option key={cf.id} value={cf.fontName}>
+                            ★ {cf.name} ({cf.fileName})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                <label className="btn btn-sm" style={{ width: '100%', justifyContent: 'center' }}>
+                  <Upload size={13} strokeWidth={1.75} />
+                  <span>{tr(lang, 'เพิ่มฟอนต์ของตัวเอง (.ttf แนะนำ / .otf)', 'Import Custom Font (.ttf / .otf)')}</span>
+                  <input
+                    type="file"
+                    accept=".ttf,.otf,font/ttf,font/otf"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      void handleImportCustomFont(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+
+                {customFonts.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {customFonts.map((cf) => (
+                      <div
+                        key={cf.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          background: 'var(--bg-surface)',
+                          border:
+                            config.fontType === cf.fontName
+                              ? '1px solid var(--accent)'
+                              : '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'var(--text-primary)',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            flex: 1,
+                            minWidth: 0,
+                            padding: 0,
+                          }}
+                          onClick={() => patch({ fontType: cf.fontName })}
+                        >
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              fontFamily: `"${cf.fontName}", var(--font-sans)`,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {cf.name} · ตัวอย่าง AaBb 123
+                          </div>
+                          <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                            {cf.fileName} → {cf.fontName}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn-plain danger"
+                          title={tr(lang, 'ลบฟอนต์นี้', 'Remove font')}
+                          onClick={() => handleRemoveCustomFont(cf)}
+                        >
+                          <Trash2 size={13} strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="field">
+                  <label className="field-label">{tr(lang, 'การจัดแนวข้อความเริ่มต้น', 'Default Text Alignment')}</label>
+                  <div className="align-btn-group">
+                    {(['left', 'center', 'right'] as GuiTextAlign[]).map((a) => (
+                      <button
+                        key={a}
+                        type="button"
+                        className={`align-btn ${(config.defaultTextAlign || 'left') === a ? 'active' : ''}`}
+                        onClick={() => patch({ defaultTextAlign: a })}
+                      >
+                        {a === 'left' && <AlignLeft size={12} />}
+                        {a === 'center' && <AlignCenter size={12} />}
+                        {a === 'right' && <AlignRight size={12} />}
+                        <span>
+                          {a === 'left'
+                            ? tr(lang, 'ซ้าย', 'Left')
+                            : a === 'center'
+                              ? tr(lang, 'กลาง', 'Center')
+                              : tr(lang, 'ขวา', 'Right')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label className="field-label">{tr(lang, 'ทิศทางการเรียงข้อความหลัก', 'Default Text Direction')}</label>
+                  <div className="align-btn-group">
+                    {(
+                      [
+                        { id: 'ltr', th: 'ซ้าย → ขวา (LTR)', en: 'Left → Right (LTR)' },
+                        { id: 'rtl', th: 'ขวา → ซ้าย (RTL)', en: 'Right → Left (RTL)' },
+                      ] as Array<{ id: GuiTextDirection; th: string; en: string }>
+                    ).map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        className={`align-btn ${(config.defaultTextDirection || 'ltr') === d.id ? 'active' : ''}`}
+                        onClick={() => patch({ defaultTextDirection: d.id })}
+                      >
+                        {tr(lang, d.th, d.en)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div>
@@ -1829,13 +2628,58 @@ export function GuiCreatorMode({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                {GUI_SCREEN_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`screen-cat-chip ${screenCategory === cat.id ? 'active' : ''}`}
+                    onClick={() => setScreenCategory(cat.id)}
+                  >
+                    {pickText(lang, cat.label)}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowVanillaLibrary(true)}
+                title={tr(
+                  lang,
+                  'เปิดดูตัวอย่างและแก้ไขไฟล์ UI ทั้งหมดจากเกม Minecraft Bedrock',
+                  'Browse and customize ALL vanilla Minecraft Bedrock UI files',
+                )}
+              >
+                <Layers size={13} strokeWidth={1.75} />
+                <span>
+                  {tr(lang, 'คลัง UI จากเกมทั้งหมด', 'All Game UIs')}
+                  {vanillaGameData ? ` (${vanillaGameData.vanillaUiFiles.length})` : ''}
+                </span>
+                {activeCustomOverrides.length > 0 && (
+                  <span className="tag tag-success" style={{ padding: '0 5px', fontSize: 10 }}>
+                    +{activeCustomOverrides.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
             <div
               className="screen-tabs-bar"
               role="tablist"
               aria-label={tr(lang, 'เลือกหน้า GUI ที่ต้องการแก้ไข', 'Select GUI Screen')}
             >
-              {GUI_SCREEN_CATALOG.map((meta) => {
+              {filteredScreens.map((meta) => {
                 const isActive = meta.id === activeScreenId;
                 const isEnabled = screens[meta.id].enabled;
                 return (
@@ -1853,6 +2697,64 @@ export function GuiCreatorMode({
                 );
               })}
             </div>
+
+            {currentScreenMeta.pairedScreenId && (
+              <div className="profile-pair-banner">
+                <div style={{ fontSize: 12, fontWeight: 600 }}>
+                  {tr(
+                    lang,
+                    'รองรับทั้ง Classic (PC) และ Pocket (มือถือ) — ปรับแต่งและส่งออกได้พร้อมกันทั้ง 2 โหมด:',
+                    'Both Classic (PC) & Pocket (Mobile) supported — edit and export both profiles:',
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {(() => {
+                    const pairIds: GuiScreenId[] =
+                      currentScreenMeta.uiProfile === 'pocket'
+                        ? [currentScreenMeta.pairedScreenId!, activeScreenId]
+                        : [activeScreenId, currentScreenMeta.pairedScreenId!];
+                    return pairIds.map((pid) => {
+                      const pMeta = getScreenMeta(pid);
+                      const isCur = pid === activeScreenId;
+                      const isPocket = pMeta.uiProfile === 'pocket';
+                      const isOn = screens[pid].enabled;
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          className={`btn btn-sm ${isCur ? 'btn-primary' : ''}`}
+                          onClick={() => handleSelectScreen(pid)}
+                        >
+                          <span className={`screen-status-dot ${isOn ? 'on' : ''}`} />
+                          {isPocket ? <Smartphone size={12} /> : <Monitor size={12} />}
+                          <span>
+                            {isPocket ? 'Pocket UI' : 'Classic UI'} ({pMeta.bedrockFile.replace(/^ui\//, '')})
+                          </span>
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            )}
+
+            {activeScreenId === 'settings_screen' && vanillaGameData && (
+              <div className="profile-pair-banner">
+                <div style={{ fontSize: 12 }}>
+                  <strong>{tr(lang, 'ดึงตัวเลือกตั้งค่าจริงจากเกม:', 'Live Game Settings Loaded:')}</strong>{' '}
+                  {tr(
+                    lang,
+                    `${vanillaGameData.settingsCatalog.length} หมวดหมู่ · ${vanillaGameData.settingsCatalog.reduce((sum, c) => sum + c.options.length, 0)} ตัวเลือก (คลิกชื่อหมวดหมู่ในพรีวิวเพื่อดูตัวเลือกทั้งหมด)`,
+                    `${vanillaGameData.settingsCatalog.length} categories · ${vanillaGameData.settingsCatalog.reduce((sum, c) => sum + c.options.length, 0)} options (click any category in preview to inspect)`,
+                  )}
+                </div>
+                <span className={`tag ${vanillaGameData.loadedFromGame ? 'tag-success' : 'tag-neutral'}`}>
+                  {vanillaGameData.loadedFromGame
+                    ? tr(lang, 'ดึงจาก Minecraft ในเครื่อง', 'Live from Minecraft')
+                    : tr(lang, 'ฐานข้อมูลในตัว', 'Built-in Catalog')}
+                </span>
+              </div>
+            )}
 
             <div
               style={{
@@ -1919,6 +2821,12 @@ export function GuiCreatorMode({
               bgStaticUrl={bgStaticUrl}
               bgFrameUrls={bgFrameUrls}
               animOverlayFrameUrls={animOverlayUrls}
+              loadingLogoUrl={loadingLogoPreview}
+              vanillaTitleLogoUrl={vanillaGameData?.titleLogoDataUrl}
+              customFontUrls={customFontUrls}
+              settingsCatalog={vanillaGameData?.settingsCatalog}
+              activeSettingsCatId={activeSettingsCatId}
+              onSelectSettingsCat={setActiveSettingsCatId}
               screenId={activeScreenId}
               screenLayout={currentScreen}
               selectedWidgetId={selectedWidgetId}
@@ -1931,6 +2839,7 @@ export function GuiCreatorMode({
               onChangeWidget={(id, widgetPatch) => updateWidget(id, widgetPatch, false)}
               onBeforeDragStart={pushUndoSnapshot}
               onJumpScreen={(targetScreen) => {
+                setScreenCategory('all');
                 handleSelectScreen(targetScreen);
                 onToast(
                   tr(
@@ -1990,8 +2899,8 @@ export function GuiCreatorMode({
               <span className="card-title" style={{ fontSize: 14 }}>
                 {tr(
                   lang,
-                  `ไฟล์ที่จะสร้างในแพ็ก (${enabledScreens.length} หน้า)`,
-                  `Generated Pack Files (${enabledScreens.length} screens)`,
+                  `ไฟล์ที่จะสร้างในแพ็ก (${enabledScreens.length} หน้า${activeCustomOverrides.length > 0 ? ` + ${activeCustomOverrides.length} Override` : ''})`,
+                  `Generated Pack Files (${enabledScreens.length} screens${activeCustomOverrides.length > 0 ? ` + ${activeCustomOverrides.length} overrides` : ''})`,
                 )}
               </span>
               {lastExportPath && (
@@ -2006,20 +2915,30 @@ export function GuiCreatorMode({
             </div>
             <div className="code-snippet">
 {[
-  'manifest.json  (format_version: 2, min_engine_version: [1, 17, 0])',
+  `manifest.json  (v${config.version.join('.')} · author: ${config.author || 'PEADDED'})`,
   config.hasCustomPackIcon
     ? `pack_icon.png  (${tr(lang, 'รูปกำหนดเอง', 'custom image')})`
     : `pack_icon.png  (${tr(lang, 'สร้างอัตโนมัติ', 'auto-generated')})`,
   'ui/_ui_defs.json',
   'ui/_global_variables.json  (global dark & accent theme)',
   'nomedesu_config/config.json',
-  'nomedesu_ui/nomedesu_common/nomedesu_button.json  (custom 9-slice buttons + icons)',
+  'nomedesu_ui/nomedesu_common/nomedesu_button.json  (9-slice + align + LTR/RTL)',
   'textures/ui/*  (themed vanilla buttons, panels, borders & hotbar selector)',
+  ...(customFonts.length > 0
+    ? [
+        'font/font_metadata.json  (vanilla + custom TTF/OTF fonts)',
+        ...customFonts.map((f) => `nomedesu_res/nomedesu_font/${f.fileName}  (${f.fontName})`),
+      ]
+    : []),
+  ...(config.loadingLogoMode === 'image' && (loadingLogoPreview || config.hasCustomLoadingLogo)
+    ? ['nomedesu_res/nomedesu_logo/loading_logo.png  (custom loading logo)']
+    : []),
   ...enabledScreens.map((m) =>
     ['start_screen', 'pause_screen', 'death_screen', 'progress_screen'].includes(m.id)
       ? `${m.bedrockFile}  ->  ${m.nomedesuFile}`
-      : `${m.bedrockFile}  (native + themed bg)`,
+      : `${m.bedrockFile}  (native + themed bg${m.uiProfile ? ` · ${m.uiProfile}` : ''})`,
   ),
+  ...activeCustomOverrides.map((o) => `${o.relPath}  (custom vanilla UI override)`),
   bgType === 'video' || bgType === 'gif'
     ? `nomedesu_background/nomedesu_background_frame/0_frame.png .. ${Math.max(1, bgFrameUrls.length || config.bgMediaFrameCount || config.frameCount) - 1}_frame.png  (${bgType.toUpperCase()})`
     : bgType === 'image'
@@ -2037,6 +2956,22 @@ export function GuiCreatorMode({
           </div>
         </div>
       </div>
+
+      {showVanillaLibrary && (
+        <VanillaUiLibraryModal
+          lang={lang}
+          vanillaData={vanillaGameData}
+          customOverrides={config.customUiOverrides || {}}
+          onSaveOverride={handleSaveVanillaOverride}
+          onRemoveOverride={handleRemoveVanillaOverride}
+          onJumpVisualScreen={(targetScreen) => {
+            setScreenCategory('all');
+            handleSelectScreen(targetScreen);
+          }}
+          onClose={() => setShowVanillaLibrary(false)}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }

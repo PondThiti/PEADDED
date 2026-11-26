@@ -278,49 +278,26 @@ export function SettingsMode({
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-          <div className="field">
-            <label className="field-label">
-              {tr(lang, 'ระดับ Effort (Antigravity)', 'Effort Level (Antigravity)')}
-            </label>
-            <select
-              className="select"
-              value={settings.ai.antigravity.effort || ''}
-              onChange={(e) =>
-                void onUpdateAI({
-                  antigravity: { effort: e.target.value as AIEffortLevel },
-                })
-              }
-            >
-              <option value="">{tr(lang, 'อัตโนมัติ (Auto)', 'Auto')}</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">XHigh</option>
-              <option value="max">Max</option>
-            </select>
-          </div>
-
-          <div className="field">
-            <label className="field-label">
-              {tr(lang, 'ระดับ Effort (API)', 'Effort Level (API)')}
-            </label>
-            <select
-              className="select"
-              value={settings.ai.api.effort || ''}
-              onChange={(e) =>
-                void onUpdateAI({
-                  api: { effort: e.target.value as AIEffortLevel },
-                })
-              }
-            >
-              <option value="">{tr(lang, 'อัตโนมัติ (Auto)', 'Auto')}</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">XHigh</option>
-            </select>
-          </div>
+        <div className="field" style={{ maxWidth: 320 }}>
+          <label className="field-label">
+            {tr(lang, 'ระดับ Effort (Antigravity)', 'Effort Level (Antigravity)')}
+          </label>
+          <select
+            className="select"
+            value={settings.ai.antigravity.effort || ''}
+            onChange={(e) =>
+              void onUpdateAI({
+                antigravity: { effort: e.target.value as AIEffortLevel },
+              })
+            }
+          >
+            <option value="">{tr(lang, 'อัตโนมัติ (Auto)', 'Auto')}</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">XHigh</option>
+            <option value="max">Max</option>
+          </select>
         </div>
       </section>
     </div>

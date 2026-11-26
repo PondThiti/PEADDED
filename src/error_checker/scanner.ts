@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
+import { getVanillaUiRegistry } from '../main/brarchiveReader';
 import { tr } from '../shared/i18n';
+import { findDuplicateJsonKeys, removeTrailingCommas, stripJsonComments } from '../shared/jsonUtils';
 import type { AppLanguage, ScanIssue, ScanReport } from '../shared/types';
+
+export { removeTrailingCommas, stripJsonComments };
 
 interface VirtualPack {
   files: Map<string, Buffer>;
@@ -14,65 +18,67 @@ const STRICT_JSON_FILES = new Set([
   'manifest.json',
   'ui/_ui_defs.json',
   'sounds/sound_definitions.json',
+  'font/font_metadata.json',
 ]);
+
+const BUILTIN_BEDROCK_FONTS = new Set([
+  'default',
+  'smooth',
+  'MinecraftTen',
+  'rune',
+  'normal',
+  'SmoothFontLatin',
+  'SmoothFontWithHangulFallback',
+  'SmoothWithEmoticons',
+  'MinecraftTenEmoticon',
+  'SmoothSmall',
+  'OldSmoothFont',
+]);
+
+const VALID_ANIM_TYPES = new Set([
+  'offset',
+  'size',
+  'uv',
+  'alpha',
+  'color',
+  'flip_book',
+  'aseprite_flip_book',
+  'wait',
+  'clip',
+]);
+
+const KNOWN_BAD_BINDINGS: Record<string, { replacement: string; th: string; en: string }> = {
+  '#death_score': {
+    replacement: '#death_reason_text',
+    th: 'Minecraft Bedrock ไม่มี binding ชื่อ #death_score — ต้องใช้ #death_reason_text แทน',
+    en: 'Minecraft Bedrock has no #death_score binding — use #death_reason_text instead.',
+  },
+  '#progress_loading_tip': {
+    replacement: '#progress_text',
+    th: 'หน้าโหลดไม่มี binding ชื่อ #progress_loading_tip — ควรใช้ #progress_text หรือข้อความคงที่แทน',
+    en: 'Progress screen has no #progress_loading_tip binding — use #progress_text or static text instead.',
+  },
+};
 
 function normalizeRel(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
-export function stripJsonComments(raw: string): string {
-  let out = '';
-  let inStr = false;
-  let escaped = false;
-  let i = 0;
-
-  while (i < raw.length) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-
-    if (inStr) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inStr = false;
+function findClosestName(target: string, candidates: Set<string>): string | null {
+  const lower = target.toLowerCase();
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const c of candidates) {
+    const cl = c.toLowerCase();
+    if (cl.includes(lower) || lower.includes(cl)) {
+      const score = Math.min(cl.length, lower.length) / Math.max(cl.length, lower.length) + 0.5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
       }
-      i++;
-      continue;
     }
-
-    if (ch === '"') {
-      inStr = true;
-      out += ch;
-      i++;
-      continue;
-    }
-
-    if (ch === '/' && next === '/') {
-      while (i < raw.length && raw[i] !== '\n') i++;
-      continue;
-    }
-
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) {
-        if (raw[i] === '\n') out += '\n';
-        i++;
-      }
-      i += 2;
-      continue;
-    }
-
-    out += ch;
-    i++;
   }
-  return out;
-}
-
-export function removeTrailingCommas(jsonText: string): string {
-  return jsonText.replace(/,\s*([}\]])/g, '$1');
+  return bestScore >= 0.6 ? best : null;
 }
 
 function findLineNumber(text: string, needle: string): number {
@@ -786,6 +792,40 @@ export function scanPackTarget(
 
   const soundDefs = parsedJsonFiles.get('sounds/sound_definitions.json');
   if (soundDefs) {
+    const hasWrapper =
+      typeof soundDefs.data.sound_definitions === 'object' &&
+      soundDefs.data.sound_definitions !== null;
+    if (!hasWrapper && Object.keys(soundDefs.data).length > 0) {
+      pushIssue({
+        ruleId: 'sound-definitions-schema',
+        severity: 'warning',
+        file: 'sounds/sound_definitions.json',
+        line: 1,
+        title: tr(
+          lang,
+          'sounds/sound_definitions.json ไม่มี format_version และคีย์ sound_definitions',
+          'sounds/sound_definitions.json missing format_version & sound_definitions wrapper',
+        ),
+        explanation: tr(
+          lang,
+          'Minecraft Bedrock รุ่นปัจจุบันแนะนำให้ครอบรายการเสียงไว้ใน { "format_version": "1.14.0", "sound_definitions": { ... } } เพื่อไม่ให้เกมแจ้งเตือนใน Content Log',
+          'Modern Minecraft Bedrock expects { "format_version": "1.14.0", "sound_definitions": { ... } } to avoid Content Log warnings.',
+        ),
+        steps: [
+          tr(lang, 'เปิด sounds/sound_definitions.json', 'Open sounds/sound_definitions.json.'),
+          tr(lang, 'ครอบคีย์เพลงทั้งหมดด้วย "format_version": "1.14.0" และ "sound_definitions": { ... }', 'Wrap all sound keys in "format_version": "1.14.0" and "sound_definitions": { ... }.'),
+          tr(lang, 'หรือกด "Fix all" เพื่อแปลงโครงสร้างอัตโนมัติ', 'Or click "Fix all" to upgrade the schema automatically.'),
+        ],
+        snippet: extractSnippet(soundDefs.raw, 1),
+        autoFixable: true,
+        fixDescription: tr(
+          lang,
+          'อัปเกรด sounds/sound_definitions.json เป็นโครงสร้าง format_version 1.14.0',
+          'Upgrade sounds/sound_definitions.json to format_version 1.14.0 wrapper',
+        ),
+      });
+    }
+
     const root =
       (soundDefs.data.sound_definitions as Record<string, unknown> | undefined) ??
       soundDefs.data;
@@ -865,18 +905,473 @@ export function scanPackTarget(
     }
   }
 
-  // 7. Check custom UI texture references
+  // 7. Deep Bedrock In-Game Runtime Engine Validation (Vanilla Registry + Cross-File References)
+  const vanillaRegistry = getVanillaUiRegistry();
+
+  // 7a. Index all UI namespaces & controls defined inside this pack
+  const packControlsByNamespace = new Map<string, Set<string>>();
+  const uiJsonEntries: Array<{ relPath: string; ns: string; raw: string; data: Record<string, unknown> }> = [];
+  for (const [relPath, parsed] of parsedJsonFiles.entries()) {
+    if (relPath === 'ui/_ui_defs.json' || relPath === 'ui/_global_variables.json') continue;
+    const ns = typeof parsed.data.namespace === 'string' ? parsed.data.namespace.trim() : '';
+    if (!ns) continue;
+    uiJsonEntries.push({ relPath, ns, raw: parsed.raw, data: parsed.data });
+    let set = packControlsByNamespace.get(ns);
+    if (!set) {
+      set = new Set<string>();
+      packControlsByNamespace.set(ns, set);
+    }
+    for (const key of Object.keys(parsed.data)) {
+      if (key === 'namespace') continue;
+      const baseName = key.split('@')[0].trim();
+      if (baseName) set.add(baseName);
+    }
+  }
+
+  // 7b. Validate font/font_metadata.json & collect custom registered fonts
+  const registeredCustomFonts = new Set<string>();
+  const fontMetaParsed = parsedJsonFiles.get('font/font_metadata.json');
+  if (fontMetaParsed) {
+    const fontsArr = Array.isArray(fontMetaParsed.data.fonts)
+      ? (fontMetaParsed.data.fonts as Array<Record<string, unknown>>)
+      : [];
+    let hasOldSmooth = false;
+    let hasMcTen = false;
+    for (const f of fontsArr) {
+      if (!f || typeof f !== 'object') continue;
+      const fontName = typeof f.font_name === 'string' ? f.font_name.trim() : '';
+      const fontFile = typeof f.font_file === 'string' ? normalizeRel(f.font_file.trim()) : '';
+      const fontFmt = typeof f.font_format === 'string' ? f.font_format.trim().toLowerCase() : '';
+      if (fontName === 'OldSmoothFont') hasOldSmooth = true;
+      if (fontName === 'MinecraftTen') hasMcTen = true;
+      if (fontName) registeredCustomFonts.add(fontName);
+      const isVanillaFontFile =
+        fontFile === 'font/minecraft-ten' ||
+        fontFile.startsWith('font/smooth/') ||
+        fontFile.startsWith('font/glyph_') ||
+        fontFile === 'font/default8';
+      if (fontFile && !isVanillaFontFile && fontFmt === 'ttf') {
+        const exists = hasFileWithAnyExt(files, fontFile, ['.ttf', '.otf']);
+        if (!exists) {
+          const line = findLineNumber(fontMetaParsed.raw, fontFile);
+          pushIssue({
+            ruleId: 'font-missing-file',
+            severity: 'error',
+            file: 'font/font_metadata.json',
+            line,
+            title: tr(lang, `ไม่พบไฟล์ฟอนต์ "${fontFile}.ttf"`, `Missing custom font file "${fontFile}.ttf"`),
+            explanation: tr(
+              lang,
+              `font_metadata.json ลงทะเบียนฟอนต์ "${fontName}" ไปที่ "${fontFile}" แต่ไม่มีไฟล์ .ttf/.otf ในแพ็ก เกมจะแจ้ง error และข้อความที่ใช้ฟอนต์นี้จะหายไป`,
+              `font_metadata.json maps "${fontName}" to "${fontFile}", which does not exist in the pack.`,
+            ),
+            steps: [
+              tr(lang, `นำไฟล์ฟอนต์มาวางที่ ${fontFile}.ttf`, `Place the font file at ${fontFile}.ttf.`),
+              tr(lang, 'หรือลบรายการฟอนต์นี้ออกจาก font/font_metadata.json', 'Or remove this entry from font/font_metadata.json.'),
+            ],
+            snippet: extractSnippet(fontMetaParsed.raw, line),
+            autoFixable: false,
+          });
+        }
+      }
+    }
+    if (!hasOldSmooth || !hasMcTen) {
+      pushIssue({
+        ruleId: 'font-metadata-missing-vanilla',
+        severity: 'warning',
+        file: 'font/font_metadata.json',
+        line: 1,
+        title: tr(
+          lang,
+          'font/font_metadata.json ขาดฟอนต์หลักของเกม (MinecraftTen / OldSmoothFont)',
+          'font/font_metadata.json omits required vanilla fonts (MinecraftTen / OldSmoothFont)',
+        ),
+        explanation: tr(
+          lang,
+          'Minecraft Bedrock จะแทนที่ font_metadata.json ของเกมทั้งไฟล์ หากไม่ใส่ MinecraftTen และ OldSmoothFont ไว้ด้วย ฟอนต์หน้าจออื่นในเกมอาจเพี้ยนหรือหาย',
+          'Bedrock replaces the entire vanilla font_metadata.json when overridden. Keep MinecraftTen and OldSmoothFont to avoid missing text.',
+        ),
+        steps: [
+          tr(lang, 'เพิ่มรายการ MinecraftTen และ OldSmoothFont จาก vanilla กลับเข้าไปใน font/font_metadata.json', 'Include vanilla MinecraftTen and OldSmoothFont entries inside font/font_metadata.json.'),
+        ],
+        snippet: extractSnippet(fontMetaParsed.raw, 1),
+        autoFixable: false,
+      });
+    }
+  }
+
+  // 7c. Validate UI files against Vanilla controls, @references, animations, bindings, fonts & duplicates
+  const controlExistsAnywhere = (ns: string, ctrl: string): boolean => {
+    if (packControlsByNamespace.get(ns)?.has(ctrl)) return true;
+    if (vanillaRegistry.controlsByNamespace.get(ns)?.has(ctrl)) return true;
+    return false;
+  };
+
+  for (const uiEntry of uiJsonEntries) {
+    const { relPath, ns, raw, data } = uiEntry;
+
+    // Duplicate keys check
+    const dups = findDuplicateJsonKeys(raw);
+    for (const d of dups.slice(0, 3)) {
+      pushIssue({
+        ruleId: 'json-duplicate-key',
+        severity: 'warning',
+        file: relPath,
+        line: d.line,
+        title: tr(lang, `พบคีย์ซ้ำ "${d.key}" ใน ${relPath}`, `Duplicate JSON key "${d.key}" in ${relPath}`),
+        explanation: tr(
+          lang,
+          `มีชื่อคีย์ "${d.key}" ซ้ำกันในอ็อบเจกต์เดียวกัน Bedrock จะทับค่าก่อนหน้าทิ้งและอาจเกิดบั๊กในเกม`,
+          `Duplicate key "${d.key}" in the same JSON object causes Bedrock to silently overwrite earlier values.`,
+        ),
+        steps: [
+          tr(lang, `เปิด ${relPath} บรรทัด ${d.line} แล้วลบหรือเปลี่ยนชื่อคีย์ที่ซ้ำ`, `Open ${relPath} at line ${d.line} and remove or rename the duplicate key.`),
+        ],
+        snippet: extractSnippet(raw, d.line),
+        autoFixable: false,
+      });
+    }
+
+    // Check vanilla control overrides in ui/*.json
+    const isVanillaOverrideFile = relPath.startsWith('ui/') && vanillaRegistry.controlsByNamespace.has(ns);
+    const vanillaControlsForNs = vanillaRegistry.controlsByNamespace.get(ns);
+
+    for (const [topKey, topVal] of Object.entries(data)) {
+      if (topKey === 'namespace' || !topVal || typeof topVal !== 'object' || Array.isArray(topVal)) {
+        continue;
+      }
+      const obj = topVal as Record<string, unknown>;
+      const hasAt = topKey.includes('@');
+      const hasPathSlash = topKey.includes('/');
+      const hasExplicitType = typeof obj.type === 'string' || typeof obj.anim_type === 'string';
+
+      if (isVanillaOverrideFile && vanillaControlsForNs && !hasAt && !hasPathSlash && !hasExplicitType) {
+        if (!vanillaControlsForNs.has(topKey)) {
+          const line = findLineNumber(raw, `"${topKey}"`);
+          const suggestion = findClosestName(topKey, vanillaControlsForNs);
+          pushIssue({
+            ruleId: 'ui-unknown-vanilla-control',
+            severity: 'error',
+            file: relPath,
+            line,
+            title: tr(
+              lang,
+              `ไม่พบ control "${topKey}" ในหน้า ${ns} ของเกม${suggestion ? ` (หมายถึง "${suggestion}" หรือไม่?)` : ''}`,
+              `Unknown vanilla control "${topKey}" in namespace "${ns}"${suggestion ? ` (did you mean "${suggestion}"?)` : ''}`,
+            ),
+            explanation: tr(
+              lang,
+              `ไฟล์ ${relPath} พยายามแก้ control "${topKey}" โดยไม่ได้กำหนด "type" แต่ใน Minecraft Bedrock ไม่มี control ชื่อนี้ใน namespace "${ns}" จึงทำให้เกมขึ้น Content Log Error ตอนเข้าโลก`,
+              `${relPath} overrides "${topKey}" without a "type", but no such control exists in vanilla namespace "${ns}", causing an in-game Content Log error.`,
+            ),
+            steps: [
+              suggestion
+                ? tr(lang, `เปลี่ยนชื่อคีย์ "${topKey}" เป็น "${suggestion}"`, `Rename "${topKey}" to "${suggestion}".`)
+                : tr(lang, `ตรวจชื่อ control จริงจาก Vanilla UI Library ในแอป หรือเพิ่ม "type": "panel"`, `Verify the real vanilla control name or specify "type".`),
+            ],
+            snippet: extractSnippet(raw, line),
+            autoFixable: topKey === 'hud_player' && ns === 'hud',
+            fixDescription:
+              topKey === 'hud_player' && ns === 'hud'
+                ? tr(lang, 'เปลี่ยน hud_player เป็น hud_player_renderer ใน ui/hud_screen.json', 'Rename hud_player to hud_player_renderer in ui/hud_screen.json')
+                : undefined,
+          });
+        }
+      }
+    }
+
+    // Recursive walk for @references, animations, bindings, and font_type
+    const reportedRefs = new Set<string>();
+    const reportedFonts = new Set<string>();
+    const reportedBindings = new Set<string>();
+
+    const checkRefString = (refStr: string, contextProp: string) => {
+      const clean = refStr.trim();
+      if (!clean || clean.includes('$') || clean.includes('(') || clean.includes(' ')) return;
+      const stripped = clean.startsWith('@') ? clean.slice(1) : clean;
+      if (!stripped || stripped.startsWith('#')) return;
+      let targetNs = ns;
+      let targetCtrl = stripped;
+      const dot = stripped.indexOf('.');
+      if (dot > 0) {
+        targetNs = stripped.slice(0, dot);
+        targetCtrl = stripped.slice(dot + 1);
+      }
+      if (!targetNs || !targetCtrl) return;
+      // Only enforce strict check when we know the target namespace (either defined in pack OR loaded from real vanilla brarchive)
+      const nsKnown =
+        packControlsByNamespace.has(targetNs) ||
+        (vanillaRegistry.loadedFromGame && vanillaRegistry.controlsByNamespace.has(targetNs));
+      if (!nsKnown && !clean.startsWith('@')) return;
+      if (!controlExistsAnywhere(targetNs, targetCtrl)) {
+        const key = `${targetNs}.${targetCtrl}`;
+        if (reportedRefs.has(key)) return;
+        reportedRefs.add(key);
+        const line = findLineNumber(raw, refStr);
+        pushIssue({
+          ruleId: 'ui-unresolved-reference',
+          severity: nsKnown ? 'error' : 'warning',
+          file: relPath,
+          line,
+          title: tr(
+            lang,
+            `อ้างอิง UI ที่ไม่มีอยู่จริง: "${refStr}" (${contextProp})`,
+            `Unresolved UI reference: "${refStr}" (${contextProp})`,
+          ),
+          explanation: tr(
+            lang,
+            `ไม่พบ control "${targetCtrl}" ใน namespace "${targetNs}" ทั้งในแพ็กนี้และในไฟล์ Vanilla ของเกม ทำให้เกมแจ้ง Error หรือส่วนนี้ไม่แสดงผล`,
+            `Control "${targetCtrl}" was not found in namespace "${targetNs}" (neither in this pack nor in vanilla UI), causing an in-game error.`,
+          ),
+          steps: [
+            tr(lang, `เปิด ${relPath} บรรทัด ${line}`, `Open ${relPath} at line ${line}.`),
+            tr(lang, `ตรวจสอบชื่อ namespace "${targetNs}" และ control "${targetCtrl}" หรือเช็คว่าไฟล์ที่มี namespace นี้ลงทะเบียนใน ui/_ui_defs.json แล้ว`, `Verify "${targetNs}.${targetCtrl}" spelling and ensure its file is listed in ui/_ui_defs.json.`),
+          ],
+          snippet: extractSnippet(raw, line),
+          autoFixable: false,
+        });
+      }
+    };
+
+    const walkUiNode = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) walkUiNode(item);
+        return;
+      }
+      const rec = node as Record<string, unknown>;
+
+      // Check animation block validity
+      if (typeof rec.anim_type === 'string') {
+        const animType = rec.anim_type.trim();
+        if (!VALID_ANIM_TYPES.has(animType)) {
+          const line = findLineNumber(raw, `"${animType}"`);
+          pushIssue({
+            ruleId: 'ui-invalid-animation',
+            severity: 'error',
+            file: relPath,
+            line,
+            title: tr(lang, `anim_type ไม่ถูกต้อง: "${animType}"`, `Invalid anim_type: "${animType}"`),
+            explanation: tr(
+              lang,
+              `Bedrock รองรับ anim_type เฉพาะ offset, size, uv, alpha, color, flip_book, aseprite_flip_book, wait, clip เท่านั้น`,
+              `Bedrock only supports offset, size, uv, alpha, color, flip_book, aseprite_flip_book, wait, and clip.`,
+            ),
+            steps: [tr(lang, `แก้ค่า anim_type ที่บรรทัด ${line}`, `Fix anim_type at line ${line}.`)],
+            snippet: extractSnippet(raw, line),
+            autoFixable: false,
+          });
+        }
+
+        if (animType === 'size' || animType === 'offset') {
+          for (const field of ['from', 'to'] as const) {
+            const vec = rec[field];
+            if (Array.isArray(vec)) {
+              const badExpr = vec.find(
+                (v) => typeof v === 'string' && /[\+\-]\s*\d/.test(v.replace(/^-/, '')),
+              );
+              if (typeof badExpr === 'string') {
+                const line = findLineNumber(raw, badExpr);
+                pushIssue({
+                  ruleId: 'ui-invalid-animation',
+                  severity: 'warning',
+                  file: relPath,
+                  line,
+                  title: tr(
+                    lang,
+                    `ค่า ${field} ใน animation "${animType}" มีสูตรคำนวณ "${badExpr}"`,
+                    `Animation "${animType}" ${field} contains calc expression "${badExpr}"`,
+                  ),
+                  explanation: tr(
+                    lang,
+                    'ใน Minecraft Bedrock ค่า from/to ของ anim_type size/offset ไม่ควรใช้สูตรเช่น "100% - 2px" เพราะอาจทำให้เกมฟ้อง Content Log Error',
+                    'Bedrock size/offset animations can throw Content Log errors when from/to contains calc expressions like "100% - 2px".',
+                  ),
+                  steps: [
+                    tr(lang, `เปลี่ยน "${badExpr}" เป็นค่าตรงๆ เช่น "100%" หรือตัวเลขพิกเซล`, `Replace "${badExpr}" with a direct value like "100%" or a pixel number.`),
+                  ],
+                  snippet: extractSnippet(raw, line),
+                  autoFixable: false,
+                });
+              }
+            }
+          }
+        }
+
+        if (typeof rec.next === 'string' && rec.next.startsWith('@')) {
+          checkRefString(rec.next, 'next');
+        }
+      }
+
+      // Check anims array & @anim props
+      if (Array.isArray(rec.anims)) {
+        for (const a of rec.anims) {
+          if (typeof a === 'string' && a.startsWith('@')) {
+            checkRefString(a, 'anims');
+          }
+        }
+      }
+      for (const animProp of ['offset', 'size', 'uv', 'color', 'alpha'] as const) {
+        const val = rec[animProp];
+        if (typeof val === 'string' && val.startsWith('@')) {
+          checkRefString(val, animProp);
+        }
+      }
+      for (const scrProp of ['$screen_content', '$screen_bg_content', 'grid_item_template'] as const) {
+        const val = rec[scrProp];
+        if (typeof val === 'string' && val.includes('.') && !val.includes('$')) {
+          checkRefString(val, scrProp);
+        }
+      }
+
+      // Check font_type validity
+      if (typeof rec.font_type === 'string') {
+        const ft = rec.font_type.trim();
+        if (
+          ft &&
+          !ft.startsWith('$') &&
+          !BUILTIN_BEDROCK_FONTS.has(ft) &&
+          !registeredCustomFonts.has(ft) &&
+          !reportedFonts.has(ft)
+        ) {
+          reportedFonts.add(ft);
+          const line = findLineNumber(raw, `"${ft}"`);
+          pushIssue({
+            ruleId: 'ui-unknown-font',
+            severity: 'error',
+            file: relPath,
+            line,
+            title: tr(lang, `ฟอนต์ "${ft}" ไม่ได้ลงทะเบียนใน font/font_metadata.json`, `Unregistered font_type "${ft}"`),
+            explanation: tr(
+              lang,
+              `ฟอนต์ "${ft}" ไม่ใช่ฟอนต์มาตรฐานของ Bedrock และไม่ได้ลงทะเบียนใน font/font_metadata.json ทำให้ข้อความไม่แสดงหรือขึ้น Error ในเกม`,
+              `Font "${ft}" is not a built-in Bedrock font and is not registered in font/font_metadata.json.`,
+            ),
+            steps: [
+              tr(lang, 'เปลี่ยน font_type เป็น "smooth", "default" หรือ "MinecraftTen"', 'Change font_type to "smooth", "default", or "MinecraftTen".'),
+              tr(lang, 'หรือนำเข้าไฟล์ .ttf ในแท็บธีมของ GUI Creator เพื่อสร้าง font_metadata.json อัตโนมัติ', 'Or import a .ttf font in GUI Creator to auto-generate font_metadata.json.'),
+            ],
+            snippet: extractSnippet(raw, line),
+            autoFixable: false,
+          });
+        }
+      }
+
+      // Check bindings array
+      if (Array.isArray(rec.bindings)) {
+        for (const b of rec.bindings) {
+          if (!b || typeof b !== 'object') continue;
+          const bind = b as Record<string, unknown>;
+          const bName = typeof bind.binding_name === 'string' ? bind.binding_name.trim() : '';
+          const bType = typeof bind.binding_type === 'string' ? bind.binding_type.trim() : '';
+
+          if (bName && KNOWN_BAD_BINDINGS[bName] && !reportedBindings.has(bName)) {
+            reportedBindings.add(bName);
+            const info = KNOWN_BAD_BINDINGS[bName];
+            const line = findLineNumber(raw, bName);
+            pushIssue({
+              ruleId: 'ui-invalid-binding',
+              severity: 'error',
+              file: relPath,
+              line,
+              title: tr(lang, `Binding "${bName}" ไม่มีในเกม (ควรใช้ ${info.replacement})`, `Invalid binding "${bName}" (use ${info.replacement})`),
+              explanation: tr(lang, info.th, info.en),
+              steps: [
+                tr(lang, `เปิด ${relPath} บรรทัด ${line} แล้วเปลี่ยน "${bName}" เป็น "${info.replacement}"`, `Open ${relPath} line ${line} and replace "${bName}" with "${info.replacement}".`),
+              ],
+              snippet: extractSnippet(raw, line),
+              autoFixable: false,
+            });
+          }
+
+          if (bType === 'collection' && typeof bind.binding_collection_name !== 'string') {
+            const line = findLineNumber(raw, '"collection"');
+            pushIssue({
+              ruleId: 'ui-invalid-binding',
+              severity: 'error',
+              file: relPath,
+              line,
+              title: tr(lang, 'collection binding ไม่มี binding_collection_name', 'Collection binding missing binding_collection_name'),
+              explanation: tr(
+                lang,
+                'binding_type แบบ "collection" ต้องระบุ "binding_collection_name" มิฉะนั้นเกมจะขึ้น UI Binding Error',
+                'A binding with binding_type "collection" requires "binding_collection_name".',
+              ),
+              steps: [tr(lang, `เพิ่ม "binding_collection_name" ที่บรรทัด ${line}`, `Add "binding_collection_name" at line ${line}.`)],
+              snippet: extractSnippet(raw, line),
+              autoFixable: false,
+            });
+          }
+
+          if (bType === 'view' && typeof bind.target_property_name !== 'string') {
+            const line = findLineNumber(raw, '"view"');
+            pushIssue({
+              ruleId: 'ui-invalid-binding',
+              severity: 'error',
+              file: relPath,
+              line,
+              title: tr(lang, 'view binding ไม่มี target_property_name', 'View binding missing target_property_name'),
+              explanation: tr(
+                lang,
+                'binding_type แบบ "view" ต้องระบุ "target_property_name" เช่น "#visible" หรือ "#text"',
+                'A binding with binding_type "view" requires "target_property_name" (e.g. "#visible" or "#text").',
+              ),
+              steps: [tr(lang, `เพิ่ม "target_property_name" ที่บรรทัด ${line}`, `Add "target_property_name" at line ${line}.`)],
+              snippet: extractSnippet(raw, line),
+              autoFixable: false,
+            });
+          }
+        }
+      }
+
+      // Check control key @inheritance references
+      for (const [k, v] of Object.entries(rec)) {
+        const atIdx = k.indexOf('@');
+        if (atIdx > 0 && !k.includes('$')) {
+          const parentRef = k.slice(atIdx + 1).trim();
+          if (parentRef) checkRefString(`@${parentRef}`, `inherit ${k}`);
+        }
+        if (v && typeof v === 'object') {
+          walkUiNode(v);
+        }
+      }
+    };
+
+    walkUiNode(data);
+  }
+
+  // 7d. Check custom & vanilla texture references + NineSlice JSON validity
   const checkedTextures = new Set<string>();
-  const texRegex = /"texture"\s*:\s*"((?:nomedesu_res|nomedesu_background|betmc_res|betmc_background)\/[^"]+)"/g;
+  const texRegex = /"texture"\s*:\s*"([^"]+)"/g;
   for (const [relPath, parsed] of parsedJsonFiles.entries()) {
     let match: RegExpExecArray | null;
     texRegex.lastIndex = 0;
     while ((match = texRegex.exec(parsed.raw)) !== null) {
-      const texPath = normalizeRel(match[1]);
-      if (texPath.includes('$') || checkedTextures.has(`${relPath}:${texPath}`)) continue;
+      const rawTex = match[1].trim();
+      if (
+        !rawTex ||
+        rawTex.includes('$') ||
+        rawTex.includes('(') ||
+        rawTex.startsWith('#')
+      ) {
+        continue;
+      }
+      const texPath = normalizeRel(rawTex);
+      if (checkedTextures.has(`${relPath}:${texPath}`)) continue;
       checkedTextures.add(`${relPath}:${texPath}`);
-      if (!hasFileWithAnyExt(files, texPath, ['.png', '.jpg', '.jpeg', '.tga', '.gif'])) {
-        const line = findLineNumber(parsed.raw, texPath);
+
+      const isCustomRoot =
+        texPath.startsWith('nomedesu_res/') ||
+        texPath.startsWith('nomedesu_background/') ||
+        texPath.startsWith('betmc_res/') ||
+        texPath.startsWith('betmc_background/') ||
+        texPath.startsWith('warrior/') ||
+        texPath.startsWith('Custom BG/');
+      const inPack = hasFileWithAnyExt(files, texPath, ['.png', '.jpg', '.jpeg', '.tga', '.gif']);
+      const inVanilla = vanillaRegistry.vanillaTextures.has(texPath);
+
+      if (!inPack && (isCustomRoot || (vanillaRegistry.loadedFromGame && texPath.startsWith('textures/ui/') && !inVanilla))) {
+        const line = findLineNumber(parsed.raw, rawTex);
         pushIssue({
           ruleId: 'texture-missing',
           severity: 'warning',
@@ -885,8 +1380,8 @@ export function scanPackTarget(
           title: tr(lang, `ไม่พบไฟล์รูปภาพ: ${texPath}`, `Missing texture image: ${texPath}`),
           explanation: tr(
             lang,
-            `ไฟล์ ${relPath} อ้างอิงรูป "${texPath}" แต่ไม่มีไฟล์รูปในแพ็ก ในเกมจะแสดงเป็นลายหมากรุกสีม่วง-ดำ`,
-            `${relPath} references "${texPath}", which does not exist in the pack and renders as a pink/black checkerboard in-game.`,
+            `ไฟล์ ${relPath} อ้างอิงรูป "${texPath}" แต่ไม่มีไฟล์รูปในแพ็ก${vanillaRegistry.loadedFromGame ? 'หรือในไฟล์เกม Vanilla' : ''} ในเกมจะแสดงเป็นลายหมากรุกสีม่วง-ดำ`,
+            `${relPath} references "${texPath}", which does not exist in the pack${vanillaRegistry.loadedFromGame ? ' or vanilla game textures' : ''} and renders as a pink/black checkerboard in-game.`,
           ),
           steps: [
             tr(lang, `เตรียมไฟล์รูป .png แล้ววางไว้ที่ ${texPath}.png`, `Place a PNG image at ${texPath}.png.`),
@@ -894,6 +1389,35 @@ export function scanPackTarget(
             tr(lang, 'หากสร้างจากหน้าสร้าง GUI ให้กดบันทึกโปรเจกต์ใหม่เพื่อสร้างไฟล์รูปครบชุด', 'If created with GUI Creator, re-save the project to regenerate textures.'),
           ],
           snippet: extractSnippet(parsed.raw, line),
+          autoFixable: false,
+        });
+      }
+    }
+
+    // Validate NineSlice companion .json files
+    if ('nineslice_size' in parsed.data) {
+      const bs = parsed.data.base_size;
+      if (
+        !Array.isArray(bs) ||
+        bs.length !== 2 ||
+        typeof bs[0] !== 'number' ||
+        typeof bs[1] !== 'number' ||
+        bs[0] <= 0 ||
+        bs[1] <= 0
+      ) {
+        pushIssue({
+          ruleId: 'nineslice-invalid',
+          severity: 'error',
+          file: relPath,
+          line: 1,
+          title: tr(lang, `ไฟล์ NineSlice ${relPath} ไม่มี base_size ที่ถูกต้อง`, `Invalid NineSlice base_size in ${relPath}`),
+          explanation: tr(
+            lang,
+            'ไฟล์ NineSlice JSON ต้องมี "base_size": [width, height] เป็นตัวเลขบวก มิฉะนั้นปุ่มจะแสดงเพี้ยนหรือแจ้ง Error',
+            'NineSlice JSON requires "base_size": [width, height] with positive numbers.',
+          ),
+          steps: [tr(lang, `ใส่ "base_size": [16, 16] ใน ${relPath}`, `Add "base_size": [16, 16] in ${relPath}.`)],
+          snippet: extractSnippet(parsed.raw, 1),
           autoFixable: false,
         });
       }

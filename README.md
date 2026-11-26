@@ -41,22 +41,27 @@
 - Clean, wide **Quick Launch** mode shortcuts (icon + name only) and full-width **Recent Activity** feed.
 
 ### 2. GUI Creator (`NomeDesu_UI Studio`)
-- **Edit all 10 Minecraft Bedrock UI screens**: `start_screen`, `play_screen`, `settings_screen`, `hud_screen`, `pause_screen`, `inventory_screen`, `chest_screen`, `chat_screen`, `death_screen`, and `progress_screen`.
-- **Drag and resize widgets with your mouse**, choose from **3 custom 9-slice button styles** (`Dark Glass`, `Solid Bevel`, `Minimal Bar`), customize labels, colors, icons, and configure real Bedrock destination actions for every button.
+- **36 interactive Minecraft Bedrock UI screens + full Vanilla Game UI Library (189–205+ live game UI files)**: visually customize menus, HUD, containers, workstations, and dialogs — plus browse, inspect, and author overrides for any vanilla `ui/*.json` file directly extracted from your installed Minecraft Bedrock `.brarchive` files.
+- **Classic & Pocket UI support**: switch and export **both** Classic (PC) and Pocket (Mobile/Touch) profiles for Inventory (`ui/inventory_screen.json` & `ui/inventory_screen_pocket.json`) and Chest (`ui/chest_screen.json` & `ui/pocket_containers.json`).
+- **Live Minecraft Settings Inspector**: pulls all real Bedrock settings categories and controls (`settings_screen.json` + `settings_sections/*.json`) directly from the game into the interactive preview.
+- **Editable Subtitle/Credit Text & Loading Screen Minecraft Logo**: edit or remove title subtitles/credits (`v1.0.0 · PEADDED Creator`, Death Screen subtitle, etc.) on every screen, and customize the Loading Screen (`progress_screen`) Minecraft logo with a **custom image**, **custom text** (color, scale, alignment), **vanilla default**, or **hidden** mode.
+- **Custom Fonts (`.ttf` / `.otf`) + Built-in Fonts + Real Text Alignment & Direction**: import custom fonts with live preview (`FontFace`) and vanilla-preserving `font/font_metadata.json` export, plus real **Left / Center / Right** alignment and **LTR / RTL** reading direction globally and per widget.
 - **Animated backgrounds & overlays**: pick built-in anime presets or upload images, GIFs, or videos (`.mp4` / `.mov` / `.webm`) with automatic frame speed & frame count synchronization (up to **120 frames**), plus **Green Screen (`#00FF00`)** chroma-key animation support (up to **60 frames**).
 - Custom pack icon (`pack_icon.png`) support and export to `.mcpack`, folder, or direct install into Minecraft Bedrock.
 
 ### 3. Project Music Editor
 - Prompts whether to replace or keep existing project music before editing.
-- Supports `.mp3`, `.ogg`, and `.wav` with waveform preview, Play/Pause, trim range, loop toggle, volume control, and `.ogg` conversion for Resource Packs.
+- Supports `.mp3`, `.ogg`, and `.wav` with waveform preview, Play/Pause, trim range, loop toggle, volume control, `.ogg` conversion, and **re-editing previously saved tracks** (reload saved `.ogg` back into the editor to rename, re-trim, change volume/loop, move slots, or swap audio).
 
 ### 4. MCPE Music Studio
-- Replace any Minecraft Bedrock in-game soundtrack across all categories: **Menu, Overworld, Biomes, Creative, Underwater, Nether, The End, and Music Discs**.
-- Custom pack cover icon plus per-track **Reset**, global **Reset All**, and **Undo** protection.
+- Replace any Minecraft Bedrock in-game soundtrack across all categories: **Menu, Overworld, Biomes, Creative, Underwater, Nether, The End, and all 21 Music Discs** (including `Creator`, `Precipice`, `Tears`, and `Lava Chicken`).
+- Displays **real pixelated Minecraft Music Disc artwork** extracted directly from game assets (with crisp pixel-art SVG fallback).
+- Custom pack cover icon plus per-track **Edit**, **Reset**, global **Reset All**, and **Undo** protection.
 
-### 5. Error Checker
-- Scans `manifest.json`, `ui/_ui_defs.json`, `nomedesu_config/config.json`, audio files, and texture/image paths.
-- Provides numbered 1-2-3 fix instructions and a **`Fix [count] all`** button that auto-fixes supported rules immediately and sends remaining code errors to the AI Agent with **Undo** support.
+### 5. Error Checker & In-Game Content Log Inspector
+- **Deep Bedrock Runtime Validation**: validates against a live registry of vanilla UI namespaces, controls, and textures extracted from Minecraft Bedrock — catching unknown vanilla controls (`hud_player` → `hud_player_renderer`), unresolved `@namespace.control` references, invalid bindings (`#death_score`, `#progress_loading_tip`), unsupported animation expressions, unknown fonts, missing custom font files, legacy `sound_definitions.json` schemas, missing textures, invalid 9-slice metadata, and duplicate JSON keys.
+- **In-Game Content Log Tab**: inspects Minecraft Bedrock `ContentLog__*.txt` files directly, checks `options.txt` (`content_log_file` / `content_log_gui`), provides one-click Content Log enablement (with backup), and sends parsed in-game errors straight to the AI Agent.
+- Provides numbered 1-2-3 fix instructions and a **`Fix [count] all`** button with **Undo** support.
 
 ### 6. Assets / Projects
 - Manage **GUI projects**, **MCPE Music Studio projects**, and **installed Minecraft Bedrock packs** from one place.
@@ -64,7 +69,7 @@
 
 ### 7. AI Agent
 - Switch seamlessly between two providers:
-  - **API (OpenAI-compatible)**: works with Google Gemini, OpenAI, OpenRouter, Ollama, or any custom endpoint, stores API keys encrypted locally, allows **free-form custom model name input**, and supports configurable reasoning effort.
+  - **API (OpenAI-compatible)**: works with Google Gemini, OpenAI, OpenRouter, Ollama, or any custom endpoint, stores API keys encrypted locally, and lets you type any model name directly in **`Model (Custom)`** with a clean distraction-free interface.
   - **Local Antigravity (`agy.exe`)**: automatically discovers available models and supported effort levels.
 - **Confirmation-first file editing**: whenever the AI proposes pack edits, PEADDED displays a file checklist and before/after diff for approval before writing to disk, complete with one-click **Undo**.
 
@@ -76,11 +81,14 @@
 
 ## What's New in 0.3.8
 
-- **True Custom 9-Slice Bedrock Buttons & 3 Button Styles**: rebuilt `nomedesu_ui/nomedesu_common/nomedesu_button.json` directly on top of `common.button` with full `default`, `hover`, `pressed`, and `locked` states, click sounds (`random.click`), 18 crisp 16×16 icons, and procedurally generated 9-slice `.png` + `.json` textures matching your accent color and per-widget custom colors across **3 styles** (`Dark Glass + Accent Border`, `Solid Bevel`, and `Minimal Bar`) synchronized with Live Preview.
-- **Working In-Game Layouts, Fonts & Button Targets**: replaced unregistered custom fonts with native Bedrock fonts (`smooth`, `default`, `MinecraftTen`) plus `"backup_font_type": "default"` for full English & Thai support, removed conflicting `offset` animations and stacked `"fill"` heights inside `stack_panel`, lifted UI elements above animated backgrounds (`layer: 10`), and wired real Bedrock actions (`$play_button_target` / `button.menu_play`, `button.to_profile_screen`, `button.to_profile_or_skins_screen`, Settings, Marketplace, Achievements, Resume, Save & Quit, Respawn, and Main Menu).
-- **10-Screen Compatibility & Global Bedrock Theme**: fixed `modifications[].value` array schema across all 9 modified screens so Minecraft Bedrock loads every screen cleanly, added `ui/_global_variables.json` and themed `textures/ui/*.png` + `.json` controls, and migrated background animation (`nomedesu_bg_common.json`) to a single-chain `stack_panel` with `clips_children: true` for smooth looping.
-- **Error Checker Upgrade**: added a validation rule to detect invalid non-array `modifications[].value` definitions in Bedrock JSON UI files.
-- **Patch Version Bump**: updated application, Windows installer, pack manifest metadata, and AI prompts from `0.3.7` to **`0.3.8`**.
+- **Editable Subtitles & Credits on Every Screen**: removed the hardcoded `v1.0.0 · PEADDED Creator` subtitle from Death Screen and non-Start screens; every title widget now has an editable/clearable subtitle field alongside editable Author and Version settings.
+- **Loading Screen Minecraft Logo Customizer**: replace the `progress_screen` Minecraft logo with a custom PNG image, styled custom text, vanilla default, or hidden mode (properly removing vanilla `title_panel_content` & `realms_title_image` in-game).
+- **Classic & Pocket Inventory / Chest Support**: added full visual editors, quick Classic ↔ Pocket switcher banners, and Bedrock exports for `ui/inventory_screen.json`, `ui/inventory_screen_pocket.json`, `ui/chest_screen.json`, and `ui/pocket_containers.json`.
+- **Custom `.ttf`/`.otf` Fonts + Real Text Alignment & LTR/RTL Direction**: import custom fonts with instant `FontFace` preview and vanilla-safe `font/font_metadata.json` export, plus real `left`/`center`/`right` alignment and `ltr`/`rtl` reading direction across buttons, titles, panels, and labels.
+- **Live Vanilla Game Data & All Game UIs Library**: built a native `.brarchive` extractor to pull **15 real Bedrock settings categories** into the Settings preview, **21 official Music Disc PNGs** into MCPE Music Studio, and **200+ vanilla game UI files** into the built-in Game UI Library with live JSON inspection and custom override editing (36 visual drag-and-drop screens total).
+- **Music Editor Track Re-Editing & Music Disc Icons**: reload any previously saved `.ogg` track back into the waveform editor to modify, trim, rename, or move slots; added authentic Minecraft Music Disc images to MCPE Music Studio.
+- **Cleaner API Settings**: hid Model & Effort dropdowns when using the API provider so users simply enter their model in **`Model (Custom)`** (Antigravity Model & Effort controls remain available when using Antigravity).
+- **Deep Bedrock Runtime Error Checker + In-Game Content Log Inspector**: catches real in-game errors against vanilla Bedrock namespaces/controls/bindings/animations/fonts/sounds/textures, fixed all 6 real runtime issues in generated packs (`hud_player_renderer`, `#death_reason_text`, `progress_screen`, `version_badge`, `nomedesu_anim.json`, `sound_definitions.json` `1.14.0` schema), and added an In-Game Content Log tab with one-click `options.txt` logging enablement.
 
 > See all releases and changelogs on the [Releases](https://github.com/PondThiti/PEADDED/releases) page.
 

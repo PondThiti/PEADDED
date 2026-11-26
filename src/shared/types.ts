@@ -35,8 +35,11 @@ export type AnimePresetId =
 export type BgMediaType = 'preset' | 'image' | 'gif' | 'video';
 export type OverlayFitMode = 'contain' | 'cover';
 export type GuiButtonStyle = 'glass' | 'solid' | 'minimal';
+export type GuiTextAlign = 'left' | 'center' | 'right';
+export type GuiTextDirection = 'ltr' | 'rtl';
+export type LoadingLogoMode = 'default' | 'image' | 'text' | 'hidden';
 
-export type NomeDesuFontType =
+export type BuiltinFontType =
   | 'smooth'
   | 'default'
   | 'MinecraftTen'
@@ -44,6 +47,86 @@ export type NomeDesuFontType =
   | 'Nunito'
   | 'ComicRelief'
   | 'SamsungOne700';
+
+export type NomeDesuFontType = BuiltinFontType | (string & {});
+
+export interface CustomFontEntry {
+  id: string;
+  name: string;
+  fileName: string;
+  fontName: string;
+}
+
+export interface CustomVanillaUiOverride {
+  relPath: string;
+  namespace: string;
+  jsonText: string;
+  enabled: boolean;
+}
+
+export interface GameSettingsOption {
+  id: string;
+  labelKey: string;
+  label: string;
+  kind: 'toggle' | 'slider' | 'dropdown' | 'text' | 'button' | 'header';
+  sampleValue?: string;
+}
+
+export interface GameSettingsCategory {
+  id: string;
+  group: 'controls' | 'general' | 'world' | 'social';
+  titleEn: string;
+  titleTh: string;
+  sectionKey: string;
+  sourceFile: string;
+  options: GameSettingsOption[];
+}
+
+export interface VanillaUiFileSummary {
+  relPath: string;
+  fileName: string;
+  namespace: string;
+  category: 'menu' | 'gameplay' | 'container' | 'workstation' | 'settings' | 'store' | 'dialog' | 'common';
+  controlCount: number;
+  rootControls: string[];
+  linkedScreenId?: GuiScreenId;
+}
+
+export interface VanillaGameDataSnapshot {
+  loadedFromGame: boolean;
+  gameDataDir: string | null;
+  settingsCatalog: GameSettingsCategory[];
+  vanillaUiFiles: VanillaUiFileSummary[];
+  titleLogoDataUrl?: string;
+}
+
+export interface GameLogEntry {
+  id: string;
+  timestamp: string;
+  severity: ErrorSeverity;
+  subsystem: string;
+  message: string;
+  guessedFile?: string;
+  guessedControl?: string;
+  rawLine: string;
+}
+
+export interface ContentLogFileMeta {
+  name: string;
+  path: string;
+  size: number;
+  mtimeMs: number;
+}
+
+export interface ContentLogStatus {
+  optionsPath: string | null;
+  contentLogFileEnabled: boolean;
+  contentLogGuiEnabled: boolean;
+  logDirs: string[];
+  logFiles: ContentLogFileMeta[];
+  latestLogPath: string | null;
+  latestEntries: GameLogEntry[];
+}
 
 export type MusicSlotId =
   | 'custom.music.0'
@@ -186,6 +269,17 @@ export interface GuiConfig {
   customAnimFit?: OverlayFitMode;
   chromaKeyThreshold?: number;
   chromaKeySmoothness?: number;
+  customFonts?: CustomFontEntry[];
+  defaultTextAlign?: GuiTextAlign;
+  defaultTextDirection?: GuiTextDirection;
+  loadingLogoMode?: LoadingLogoMode;
+  loadingLogoText?: string;
+  loadingLogoColor?: string;
+  loadingLogoAlign?: GuiTextAlign;
+  loadingLogoFontScale?: number;
+  loadingLogoImageName?: string;
+  hasCustomLoadingLogo?: boolean;
+  customUiOverrides?: Record<string, CustomVanillaUiOverride>;
   screens?: Partial<Record<GuiScreenId, GuiScreenLayout>>;
 }
 
@@ -196,6 +290,9 @@ export interface GuiMediaPayload {
   clearBgMedia?: boolean;
   animOverlayFramesDataUrls?: string[];
   clearAnimOverlay?: boolean;
+  loadingLogoDataUrl?: string | null;
+  customFontFiles?: Array<{ fileName: string; base64: string }>;
+  removedFontFiles?: string[];
 }
 
 export interface LoadedGuiProjectMedia {
@@ -203,6 +300,8 @@ export interface LoadedGuiProjectMedia {
   bgStaticDataUrl?: string;
   bgFramesDataUrls: string[];
   animOverlayFramesDataUrls: string[];
+  loadingLogoDataUrl?: string;
+  customFontDataUrls?: Record<string, string>;
 }
 
 export interface McpeMusicReplacement {
@@ -366,6 +465,7 @@ export interface AppStateSnapshot {
 export interface SaveMusicPayload {
   projectId: string;
   slot: MusicSlotId;
+  previousSlot?: MusicSlotId;
   fileName: string;
   oggBytes: Uint8Array;
   durationSec: number;
@@ -461,9 +561,11 @@ export interface PeaddedApi {
   setProjectMusicChoice(projectId: string, choice: 'replace' | 'keep'): Promise<AppStateSnapshot>;
   pickAudioFile(): Promise<PickedAudioFile | null>;
   saveProjectMusic(payload: SaveMusicPayload): Promise<{ project: ProjectRecord; state: AppStateSnapshot }>;
+  readProjectMusicAudio(projectId: string, slot: MusicSlotId): Promise<Uint8Array | null>;
   removeProjectMusic(projectId: string, slot: MusicSlotId): Promise<AppStateSnapshot>;
 
   getMcpeMusicState(): Promise<McpeMusicState>;
+  getDiscTextures(): Promise<Record<string, string>>;
   setMcpeMusicIcon(iconDataUrl: string | null): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;
   saveMcpeMusicTrack(payload: SaveMcpeTrackPayload): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;
   resetMcpeMusicTrack(soundId: string): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;
@@ -477,10 +579,17 @@ export interface PeaddedApi {
   ): Promise<{ removed: boolean; musicState: McpeMusicState; state: AppStateSnapshot }>;
   addCustomMcpeSoundId(soundId: string): Promise<McpeMusicState>;
 
+  getVanillaGameData(): Promise<VanillaGameDataSnapshot>;
+  readVanillaUiFile(relPath: string): Promise<{ relPath: string; content: string } | null>;
+
   scanTarget(targetPath: string, label?: string): Promise<ScanReport>;
   pickScanTarget(kind: 'folder' | 'mcpack'): Promise<string | null>;
   applyAutoFixes(targetPath: string, issueIds?: string[]): Promise<{ fixResult: FixResult; report: ScanReport; state: AppStateSnapshot }>;
   undoAutoFixes(undoId: string, targetPath: string): Promise<{ restoredCount: number; report: ScanReport; state: AppStateSnapshot }>;
+  getContentLogStatus(): Promise<ContentLogStatus>;
+  enableContentLog(): Promise<ContentLogStatus>;
+  readContentLogFile(filePath?: string): Promise<{ filePath: string; entries: GameLogEntry[] } | null>;
+  pickContentLogFile(): Promise<string | null>;
 
   aiCheckStatus(provider?: AIProviderId): Promise<AIStatus>;
   aiTestConnection(provider: AIProviderId): Promise<AIStatus>;

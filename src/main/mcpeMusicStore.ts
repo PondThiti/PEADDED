@@ -185,7 +185,18 @@ function rebuildPackMetadata(db: PersistedMcpeMusicDb): void {
 
   const soundDefsPath = path.join(dir, 'sounds', 'sound_definitions.json');
   fs.mkdirSync(path.dirname(soundDefsPath), { recursive: true });
-  fs.writeFileSync(soundDefsPath, JSON.stringify(soundDefs, null, 2), 'utf8');
+  fs.writeFileSync(
+    soundDefsPath,
+    JSON.stringify(
+      {
+        format_version: '1.14.0',
+        sound_definitions: soundDefs,
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
 }
 
 function getMinecraftMusicPackPath(resourcePacksDir: string): string {

@@ -44,10 +44,13 @@ const api: PeaddedApi = {
     ipcRenderer.invoke('music:setChoice', projectId, choice),
   pickAudioFile: () => ipcRenderer.invoke('music:pickAudio'),
   saveProjectMusic: (payload: SaveMusicPayload) => ipcRenderer.invoke('music:save', payload),
+  readProjectMusicAudio: (projectId: string, slot: MusicSlotId) =>
+    ipcRenderer.invoke('music:readAudio', projectId, slot),
   removeProjectMusic: (projectId: string, slot: MusicSlotId) =>
     ipcRenderer.invoke('music:remove', projectId, slot),
 
   getMcpeMusicState: () => ipcRenderer.invoke('mcpeMusic:state'),
+  getDiscTextures: () => ipcRenderer.invoke('mcpeMusic:discTextures'),
   setMcpeMusicIcon: (iconDataUrl: string | null) =>
     ipcRenderer.invoke('mcpeMusic:setIcon', iconDataUrl),
   saveMcpeMusicTrack: (payload: SaveMcpeTrackPayload) =>
@@ -67,6 +70,9 @@ const api: PeaddedApi = {
   addCustomMcpeSoundId: (soundId: string) =>
     ipcRenderer.invoke('mcpeMusic:addCustomId', soundId),
 
+  getVanillaGameData: () => ipcRenderer.invoke('game:vanillaData'),
+  readVanillaUiFile: (relPath: string) => ipcRenderer.invoke('game:readVanillaUi', relPath),
+
   scanTarget: (targetPath: string, label?: string) =>
     ipcRenderer.invoke('checker:scan', targetPath, label),
   pickScanTarget: (kind: 'folder' | 'mcpack') => ipcRenderer.invoke('checker:pickTarget', kind),
@@ -74,6 +80,10 @@ const api: PeaddedApi = {
     ipcRenderer.invoke('checker:fixAll', targetPath, issueIds),
   undoAutoFixes: (undoId: string, targetPath: string) =>
     ipcRenderer.invoke('checker:undo', undoId, targetPath),
+  getContentLogStatus: () => ipcRenderer.invoke('checker:contentLogStatus'),
+  enableContentLog: () => ipcRenderer.invoke('checker:enableContentLog'),
+  readContentLogFile: (filePath?: string) => ipcRenderer.invoke('checker:readContentLog', filePath),
+  pickContentLogFile: () => ipcRenderer.invoke('checker:pickContentLog'),
 
   aiCheckStatus: (provider?: AIProviderId) => ipcRenderer.invoke('ai:status', provider),
   aiTestConnection: (provider: AIProviderId) => ipcRenderer.invoke('ai:test', provider),

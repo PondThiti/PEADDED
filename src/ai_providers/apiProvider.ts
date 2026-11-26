@@ -1,5 +1,5 @@
 import { tr } from '../shared/i18n';
-import type { AIEffortLevel, AIModelOption, AIStatus, AppLanguage } from '../shared/types';
+import type { AIModelOption, AIStatus, AppLanguage } from '../shared/types';
 import type {
   AIProvider,
   AIProviderChatInput,
@@ -491,16 +491,14 @@ export class ApiAIProvider implements AIProvider {
       };
     }
 
-    const effortSuffix = this.cfg.effort ? ` · ${this.cfg.effort}` : '';
-
     return {
       provider: 'api',
       connected: true,
-      statusText: tr(lang, `พร้อมใช้งาน (${model}${effortSuffix})`, `Ready (${model}${effortSuffix})`),
+      statusText: tr(lang, `พร้อมใช้งาน (${model})`, `Ready (${model})`),
       detail: tr(
         lang,
-        `${baseUrl} · กดทดสอบการเชื่อมต่อเพื่อตรวจสิทธิ์คีย์และโมเดลที่พิมพ์ไว้`,
-        `${baseUrl} · Click Test Connection to verify key access and your typed model.`,
+        `${baseUrl} · โมเดลกำหนดเอง: ${model} · กดทดสอบการเชื่อมต่อเพื่อตรวจสิทธิ์คีย์`,
+        `${baseUrl} · Custom model: ${model} · Click Test Connection to verify key access.`,
       ),
     };
   }
@@ -736,12 +734,6 @@ export class ApiAIProvider implements AIProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 75000);
 
-    const resolveApiEffort = (effort: AIEffortLevel): string | undefined => {
-      if (!effort) return undefined;
-      if (effort === 'max' || effort === 'xhigh') return 'high';
-      return effort;
-    };
-
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -750,43 +742,17 @@ export class ApiAIProvider implements AIProvider {
         headers.Authorization = `Bearer ${this.cfg.apiKey.trim()}`;
       }
 
-      let apiEffort = resolveApiEffort(this.cfg.effort);
-      const sendRequest = async (reasoningEffort?: string) => {
-        const bodyObj: Record<string, unknown> = {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
           model,
           messages,
           temperature: 0.3,
-        };
-        if (reasoningEffort) {
-          bodyObj.reasoning_effort = reasoningEffort;
-        }
-        return fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(bodyObj),
-          signal: controller.signal,
-        });
-      };
-
-      let res = await sendRequest(apiEffort);
-      let rawText = await res.text();
-
-      // If this API/model does not accept reasoning_effort, seamlessly retry once without it
-      if (!res.ok && res.status === 400 && apiEffort) {
-        const lowerErr = rawText.toLowerCase();
-        if (
-          lowerErr.includes('reasoning_effort') ||
-          lowerErr.includes('reasoning') ||
-          lowerErr.includes('unknown field') ||
-          lowerErr.includes('unrecognized') ||
-          lowerErr.includes('not supported') ||
-          lowerErr.includes('invalid argument')
-        ) {
-          apiEffort = undefined;
-          res = await sendRequest(undefined);
-          rawText = await res.text();
-        }
-      }
+        }),
+        signal: controller.signal,
+      });
+      const rawText = await res.text();
 
       if (!res.ok) {
         const serverMsg = extractProviderError(rawText, lang);
@@ -815,7 +781,7 @@ export class ApiAIProvider implements AIProvider {
         ok: true,
         content: extracted.content,
         modelUsed: model,
-        effortUsed: (apiEffort as AIEffortLevel | undefined) || '',
+        effortUsed: '',
       };
     } catch (err) {
       const net = formatNetworkError(err, baseUrl, lang);

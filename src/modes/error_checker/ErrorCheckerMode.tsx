@@ -5,16 +5,21 @@ import {
   Bot,
   CheckCircle2,
   FileArchive,
+  FileText,
   FolderSearch,
   Info,
+  Power,
   RefreshCw,
+  Terminal,
   Undo2,
   Wrench,
 } from 'lucide-react';
 import { tr } from '../../shared/i18n';
 import type {
   AppLanguage,
+  ContentLogStatus,
   ErrorSeverity,
+  GameLogEntry,
   ProjectRecord,
   ScanIssue,
   ScanReport,
@@ -55,6 +60,90 @@ export function ErrorCheckerMode({
   const [fixingAll, setFixingAll] = useState(false);
   const [confirmFixOpen, setConfirmFixOpen] = useState(false);
   const [lastUndoId, setLastUndoId] = useState<string | null>(null);
+  const [checkerView, setCheckerView] = useState<'pack' | 'gamelog'>('pack');
+  const [contentLogStatus, setContentLogStatus] = useState<ContentLogStatus | null>(null);
+  const [selectedLogPath, setSelectedLogPath] = useState<string>('');
+  const [logEntries, setLogEntries] = useState<GameLogEntry[]>([]);
+  const [loadingLog, setLoadingLog] = useState(false);
+  const [enablingLog, setEnablingLog] = useState(false);
+
+  const refreshContentLog = async (customFilePath?: string) => {
+    setLoadingLog(true);
+    try {
+      const st = await window.peadded.getContentLogStatus();
+      setContentLogStatus(st);
+      const targetLog = customFilePath || selectedLogPath || st.latestLogPath || '';
+      if (targetLog) {
+        const parsed = await window.peadded.readContentLogFile(targetLog);
+        if (parsed) {
+          setSelectedLogPath(parsed.filePath);
+          setLogEntries(parsed.entries);
+        } else {
+          setLogEntries(st.latestEntries);
+        }
+      } else {
+        setLogEntries([]);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'อ่าน Content Log ไม่สำเร็จ', 'Failed to read Content Log'));
+    } finally {
+      setLoadingLog(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshContentLog();
+  }, []);
+
+  const handleEnableContentLog = async () => {
+    setEnablingLog(true);
+    try {
+      const st = await window.peadded.enableContentLog();
+      setContentLogStatus(st);
+      setLogEntries(st.latestEntries);
+      onToast(
+        tr(
+          lang,
+          'เปิดบันทึก Content Log ใน options.txt แล้ว! เปิด Minecraft เข้าเกมแล้วกลับมากดรีเฟรชเพื่อดู Error จริงได้เลย',
+          'Enabled Content Log in Minecraft options.txt! Launch Minecraft, reproduce the issue, then click Refresh here.',
+        ),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'เปิด Content Log ไม่สำเร็จ', 'Failed to enable Content Log'));
+    } finally {
+      setEnablingLog(false);
+    }
+  };
+
+  const handlePickLogFile = async () => {
+    const picked = await window.peadded.pickContentLogFile();
+    if (!picked) return;
+    await refreshContentLog(picked);
+  };
+
+  const handleAskAiForGameLog = (entry: GameLogEntry) => {
+    const synthReport: ScanReport = report || {
+      targetPath: activeProject?.dirPath || '',
+      targetLabel: activeProject?.name || 'Minecraft ContentLog',
+      scannedFiles: 0,
+      scannedAt: Date.now(),
+      isArchive: !activeProject,
+      issues: [],
+    };
+    const synthIssue: ScanIssue = {
+      id: entry.id,
+      ruleId: `gamelog-${entry.subsystem}`,
+      severity: entry.severity,
+      file: entry.guessedFile || 'ui/start_screen.json',
+      line: 1,
+      title: `[Minecraft ${entry.subsystem.toUpperCase()}] ${entry.message.slice(0, 120)}`,
+      explanation: `${tr(lang, 'Error จริงจาก ContentLog ในเกม Minecraft Bedrock', 'Real in-game error from Minecraft Bedrock ContentLog')}${entry.guessedControl ? ` (${entry.guessedControl})` : ''}: ${entry.message}`,
+      steps: [entry.rawLine],
+      snippet: entry.rawLine,
+      autoFixable: false,
+    };
+    onAskAiForIssue(synthIssue, synthReport);
+  };
 
   const runScan = async (pathToScan: string, label?: string) => {
     if (!pathToScan) return;
@@ -244,42 +333,242 @@ export function ErrorCheckerMode({
           <p className="page-sub">
             {tr(
               lang,
-              'สแกนโปรเจกต์หรือไฟล์แพ็ก NomeDesu_UI กด Fix all แก้ทั้งหมดอัตโนมัติหรือให้ AI Agent แก้ไฟล์พร้อมถามยืนยันก่อนแก้',
-              'Scan projects or .mcpack files with Fix all (auto-fix + AI Agent direct file edits with confirmation & Undo).',
+              'ตรวจเชิงลึกเทียบไฟล์ Vanilla จริงของเกม (ตรวจชื่อ control, @อ้างอิง, binding, ฟอนต์, animation) พร้อมดึง ContentLog จริงจากเกม Minecraft',
+              'Deep Bedrock runtime validation against real Vanilla UI definitions + live Minecraft ContentLog reader.',
             )}
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void handlePickExternal('folder')}
-          >
-            <FolderSearch size={15} strokeWidth={1.75} />
-            <span>{tr(lang, 'เลือกโฟลเดอร์', 'Scan Folder')}</span>
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void handlePickExternal('mcpack')}
-          >
-            <FileArchive size={15} strokeWidth={1.75} />
-            <span>{tr(lang, 'เลือกไฟล์ .mcpack', 'Scan .mcpack')}</span>
-          </button>
-          {targetPath && (
+          <div className="segmented-tabs" style={{ width: 'auto' }}>
             <button
               type="button"
-              className="btn btn-primary"
-              disabled={scanning}
-              onClick={() => void runScan(targetPath, targetLabel)}
+              className={`segmented-tab ${checkerView === 'pack' ? 'active' : ''}`}
+              style={{ padding: '0 12px' }}
+              onClick={() => setCheckerView('pack')}
             >
-              <RefreshCw size={15} strokeWidth={1.75} className={scanning ? 'spin' : ''} />
-              <span>{tr(lang, 'ตรวจสอบ', 'Scan')}</span>
+              <FolderSearch size={14} strokeWidth={1.75} />
+              <span>
+                {tr(lang, 'สแกนแพ็ก', 'Pack Scan')}
+                {report ? ` (${issues.length})` : ''}
+              </span>
             </button>
+            <button
+              type="button"
+              className={`segmented-tab ${checkerView === 'gamelog' ? 'active' : ''}`}
+              style={{ padding: '0 12px' }}
+              onClick={() => {
+                setCheckerView('gamelog');
+                void refreshContentLog();
+              }}
+            >
+              <Terminal size={14} strokeWidth={1.75} />
+              <span>
+                {tr(lang, 'Error จริงจากเกม', 'In-Game ContentLog')}
+                {logEntries.length > 0 ? ` (${logEntries.length})` : ''}
+              </span>
+            </button>
+          </div>
+          {checkerView === 'pack' && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handlePickExternal('folder')}
+              >
+                <FolderSearch size={15} strokeWidth={1.75} />
+                <span>{tr(lang, 'เลือกโฟลเดอร์', 'Scan Folder')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handlePickExternal('mcpack')}
+              >
+                <FileArchive size={15} strokeWidth={1.75} />
+                <span>{tr(lang, 'เลือกไฟล์ .mcpack', 'Scan .mcpack')}</span>
+              </button>
+              {targetPath && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={scanning}
+                  onClick={() => void runScan(targetPath, targetLabel)}
+                >
+                  <RefreshCw size={15} strokeWidth={1.75} className={scanning ? 'spin' : ''} />
+                  <span>{tr(lang, 'ตรวจสอบ', 'Scan')}</span>
+                </button>
+              )}
+            </>
+          )}
+          {checkerView === 'gamelog' && (
+            <>
+              <button type="button" className="btn" onClick={() => void handlePickLogFile()}>
+                <FileText size={15} strokeWidth={1.75} />
+                <span>{tr(lang, 'เลือกไฟล์ Log เอง', 'Browse Log File')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={loadingLog}
+                onClick={() => void refreshContentLog()}
+              >
+                <RefreshCw size={15} strokeWidth={1.75} className={loadingLog ? 'spin' : ''} />
+                <span>{tr(lang, 'ดึง Log ล่าสุด', 'Refresh Log')}</span>
+              </button>
+            </>
           )}
         </div>
       </div>
+
+      {checkerView === 'gamelog' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="card-compact" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 14, fontWeight: 700 }}>
+                    {tr(lang, 'ตัวดึง Error จริงจากเกม Minecraft Bedrock (Content Log)', 'Minecraft Bedrock Live Content Log Inspector')}
+                  </span>
+                  {contentLogStatus?.contentLogFileEnabled ? (
+                    <span className="tag tag-success">
+                      <CheckCircle2 size={12} strokeWidth={2} />
+                      <span>{tr(lang, 'เปิดเก็บไฟล์ Log ในเกมแล้ว', 'Content Log File: ON')}</span>
+                    </span>
+                  ) : (
+                    <span className="tag tag-warning">
+                      <AlertTriangle size={12} strokeWidth={2} />
+                      <span>{tr(lang, 'เกมยังปิดการเก็บไฟล์ Log อยู่', 'Content Log File: OFF')}</span>
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {contentLogStatus?.contentLogFileEnabled
+                    ? tr(
+                        lang,
+                        'เมื่อเปิดเกม Minecraft และเปิดใช้แพ็ก ระบบเกมจะเขียนสาเหตุ Error ทุกบรรทัดลงไฟล์ ContentLog__*.txt แล้วกด "ดึง Log ล่าสุด" เพื่อดูตรงจุดทันที',
+                        'Whenever you load a pack in Minecraft, exact runtime errors are written to ContentLog__*.txt. Click "Refresh Log" after testing in-game.',
+                      )
+                    : tr(
+                        lang,
+                        'ปกติ Minecraft ปิดการบันทึก Error ไว้ กดปุ่ม "เปิดบันทึก Log ในเกม" ด้านขวา (จะแก้ options.txt ให้อัตโนมัติพร้อมสำรองไฟล์) แล้วลองเข้าเกมใหม่เพื่อดู Error จริงทีละบรรทัด!',
+                        'Minecraft disables log saving by default. Click "Enable In-Game Content Log" (safely updates options.txt with backup), then launch Minecraft to capture exact in-game pack errors.',
+                      )}
+                </div>
+              </div>
+
+              {!contentLogStatus?.contentLogFileEnabled && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={enablingLog || !contentLogStatus?.optionsPath}
+                  onClick={() => void handleEnableContentLog()}
+                >
+                  <Power size={15} strokeWidth={1.75} />
+                  <span>{tr(lang, 'เปิดบันทึก Log ในเกม (1 คลิก)', 'Enable In-Game Content Log')}</span>
+                </button>
+              )}
+            </div>
+
+            {contentLogStatus && contentLogStatus.logFiles.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {tr(lang, 'ไฟล์ Log ที่พบในเครื่อง:', 'Detected Game Logs:')}
+                </span>
+                <select
+                  className="select"
+                  style={{ maxWidth: 420, height: 32, fontSize: 12 }}
+                  value={selectedLogPath}
+                  onChange={(e) => void refreshContentLog(e.target.value)}
+                >
+                  {contentLogStatus.logFiles.map((lf) => (
+                    <option key={lf.path} value={lf.path}>
+                      {lf.name} ({new Date(lf.mtimeMs).toLocaleString()})
+                    </option>
+                  ))}
+                </select>
+                {selectedLogPath && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void window.peadded.openPath(selectedLogPath)}
+                  >
+                    {tr(lang, 'เปิดไฟล์ Log', 'Open File')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {logEntries.length === 0 ? (
+            <div className="card">
+              <div className="empty-state">
+                <Terminal size={24} strokeWidth={1.75} />
+                <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {contentLogStatus?.logFiles.length
+                    ? tr(lang, 'ไม่พบ Error ในไฟล์ Log ล่าสุดของเกม!', 'No errors found in the latest game log!')
+                    : tr(lang, 'ยังไม่พบไฟล์ ContentLog ของ Minecraft Bedrock', 'No Minecraft ContentLog files captured yet')}
+                </div>
+                <div style={{ fontSize: 12.5, maxWidth: 520, textAlign: 'center' }}>
+                  {tr(
+                    lang,
+                    'ขั้นตอน: 1) กด "เปิดบันทึก Log ในเกม" ด้านบน  2) เปิด Minecraft แล้วใส่แพ็ก/เข้าโลกที่มี Error  3) กลับมากด "ดึง Log ล่าสุด" เพื่อดูไฟล์และบรรทัดที่เกมฟ้องจริง',
+                    'Steps: 1) Click "Enable In-Game Content Log" above  2) Open Minecraft & load your pack  3) Come back and click "Refresh Log" to see exact file & control errors.',
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="issue-list">
+              {logEntries.map((entry) => {
+                const meta = severityMeta(entry.severity);
+                return (
+                  <article key={entry.id} className={`issue-card ${entry.severity}`}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span className={`tag ${meta.tagClass}`}>
+                          {meta.icon}
+                          {meta.label}
+                        </span>
+                        <span className="tag tag-neutral" style={{ fontFamily: 'var(--font-mono)' }}>
+                          [{entry.subsystem.toUpperCase()}]
+                        </span>
+                        {entry.guessedFile && (
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--accent)' }}>
+                            {entry.guessedFile}
+                          </span>
+                        )}
+                        {entry.guessedControl && (
+                          <span className="tag tag-accent" style={{ fontFamily: 'var(--font-mono)' }}>
+                            {entry.guessedControl}
+                          </span>
+                        )}
+                        {entry.timestamp && (
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                            {entry.timestamp}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleAskAiForGameLog(entry)}
+                      >
+                        <Bot size={14} strokeWidth={1.75} />
+                        <span>{tr(lang, 'ให้ AI ช่วยแก้ Error นี้', 'Fix with AI Agent')}</span>
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{entry.message}</div>
+                    <pre className="code-snippet">{entry.rawLine}</pre>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
 
       <div
         className="card-compact"
@@ -488,6 +777,8 @@ export function ErrorCheckerMode({
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {confirmFixOpen && report && (

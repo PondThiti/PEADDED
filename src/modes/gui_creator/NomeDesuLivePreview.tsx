@@ -4,10 +4,12 @@ import {
   ArrowRight,
   ChevronRight,
   Compass,
+  EyeOff,
   Globe,
   Heart,
   HelpCircle,
   Home,
+  Image as ImageIcon,
   LogOut,
   Mail,
   Move,
@@ -26,6 +28,7 @@ import {
   getScreenMeta,
   getWidgetLocalizedButtons,
   getWidgetLocalizedLabel,
+  getWidgetLocalizedSubtitle,
   getWidgetLocalizedText,
   type GuiButtonIconId,
   type GuiScreenId,
@@ -33,7 +36,14 @@ import {
   type GuiWidgetLayout,
 } from '../../shared/guiScreens';
 import { pickText, tr } from '../../shared/i18n';
-import type { AppLanguage, GuiButtonStyle, GuiConfig } from '../../shared/types';
+import type {
+  AppLanguage,
+  GameSettingsCategory,
+  GuiButtonStyle,
+  GuiConfig,
+  GuiTextAlign,
+  GuiTextDirection,
+} from '../../shared/types';
 
 interface NomeDesuLivePreviewProps {
   lang: AppLanguage;
@@ -41,6 +51,12 @@ interface NomeDesuLivePreviewProps {
   bgStaticUrl?: string;
   bgFrameUrls: string[];
   animOverlayFrameUrls: string[];
+  loadingLogoUrl?: string;
+  vanillaTitleLogoUrl?: string;
+  customFontUrls?: Record<string, string>;
+  settingsCatalog?: GameSettingsCategory[];
+  activeSettingsCatId?: string;
+  onSelectSettingsCat?: (catId: string) => void;
   screenId: GuiScreenId;
   screenLayout: GuiScreenLayout;
   selectedWidgetId: string | null;
@@ -65,7 +81,13 @@ interface DragState {
 
 function parseHexRgb(hex: string): [number, number, number] {
   const c = hex.replace('#', '');
-  const full = c.length === 3 ? c.split('').map((x) => x + x).join('') : c.padEnd(6, '0').slice(0, 6);
+  const full =
+    c.length === 3
+      ? c
+          .split('')
+          .map((x) => x + x)
+          .join('')
+      : c.padEnd(6, '0').slice(0, 6);
   const n = Number.parseInt(full, 16);
   if (Number.isNaN(n)) return [59, 130, 246];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
@@ -100,12 +122,24 @@ function drawFitted(
   ctx.drawImage(img, (width - dw) / 2, (height - dh) / 2, dw, dh);
 }
 
+function alignToFlex(align: GuiTextAlign): 'flex-start' | 'center' | 'flex-end' {
+  if (align === 'center') return 'center';
+  if (align === 'right') return 'flex-end';
+  return 'flex-start';
+}
+
 export function NomeDesuLivePreview({
   lang,
   config,
   bgStaticUrl,
   bgFrameUrls,
   animOverlayFrameUrls,
+  loadingLogoUrl,
+  vanillaTitleLogoUrl,
+  customFontUrls,
+  settingsCatalog,
+  activeSettingsCatId,
+  onSelectSettingsCat,
   screenId,
   screenLayout,
   selectedWidgetId,
@@ -119,6 +153,8 @@ export function NomeDesuLivePreview({
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const loadedFacesRef = useRef<Map<string, { url: string; face: FontFace }>>(new Map());
+  const [fontRevision, setFontRevision] = useState(0);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [guides, setGuides] = useState<{ xCenter: boolean; yCenter: boolean }>({
     xCenter: false,
@@ -126,6 +162,50 @@ export function NomeDesuLivePreview({
   });
 
   const screenMeta = getScreenMeta(screenId);
+
+  // Load user-imported custom TTF/OTF fonts into document.fonts for authentic live preview
+  useEffect(() => {
+    let cancelled = false;
+    const urls = customFontUrls || {};
+    const currentEntries = Object.entries(urls);
+
+    // Clean up removed fonts
+    for (const [family, existing] of loadedFacesRef.current.entries()) {
+      if (urls[family] !== existing.url) {
+        try {
+          document.fonts.delete(existing.face);
+        } catch {
+          // ignore
+        }
+        loadedFacesRef.current.delete(family);
+      }
+    }
+
+    const loadAll = async () => {
+      let changed = false;
+      for (const [family, dataUrl] of currentEntries) {
+        if (!dataUrl || loadedFacesRef.current.has(family)) continue;
+        try {
+          const face = new FontFace(family, `url("${dataUrl}")`);
+          await face.load();
+          if (cancelled) return;
+          document.fonts.add(face);
+          loadedFacesRef.current.set(family, { url: dataUrl, face });
+          changed = true;
+        } catch {
+          // ignore invalid font binary
+        }
+      }
+      if (changed && !cancelled) {
+        setFontRevision((v) => v + 1);
+      }
+    };
+
+    void loadAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [customFontUrls]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -252,7 +332,6 @@ export function NomeDesuLivePreview({
           ctx.fill();
         }
 
-        // Built-in anime particles (only when preset background is active and not overridden by video/GIF)
         if (!hasVideoOrGifBg && config.useBackgroundAnimation && config.animePreset !== 'static_custom') {
           for (const p of particles) {
             const px = (p.x + phase * 44 + Math.sin(phase * 1.6 + p.phase) * 14) % width;
@@ -269,7 +348,6 @@ export function NomeDesuLivePreview({
           }
         }
 
-        // Custom Green Screen chroma-keyed transparent animation overlay
         if (config.customAnimEnabled && overlayImages.length > 0) {
           const ovDur = Math.max(0.015, config.customAnimFrameDuration || 0.05);
           const ovIdx = Math.floor(elapsedSec / ovDur) % overlayImages.length;
@@ -428,12 +506,25 @@ export function NomeDesuLivePreview({
     }
   };
 
-  const fontStack =
-    config.fontType === 'default' || config.fontType === 'ComicRelief'
-      ? 'var(--font-mono)'
-      : config.fontType === 'MinecraftTen' || config.fontType === 'SamsungOne700'
-        ? '"Segoe UI", "Inter", sans-serif'
-        : 'var(--font-sans)';
+  const customFontNames = new Set((config.customFonts || []).map((f) => f.fontName));
+
+  const resolveFontFamily = (rawFont?: string): string => {
+    const f = (rawFont || config.fontType || 'smooth').trim();
+    if (customFontNames.has(f)) {
+      return `"${f}", var(--font-sans)`;
+    }
+    if (f === 'default' || f === 'ComicRelief') {
+      return 'var(--font-mono)';
+    }
+    if (f === 'MinecraftTen' || f === 'SamsungOne700') {
+      return '"Segoe UI", "Inter", sans-serif';
+    }
+    return 'var(--font-sans)';
+  };
+
+  const globalFontStack = resolveFontFamily(config.fontType);
+  const globalAlign: GuiTextAlign = config.defaultTextAlign || 'left';
+  const globalDir: GuiTextDirection = config.defaultTextDirection || 'ltr';
 
   const renderActionIcon = (icon: GuiButtonIconId, color: string) => {
     const props = { size: 11, strokeWidth: 1.85, color, style: { flexShrink: 0 } };
@@ -475,24 +566,497 @@ export function NomeDesuLivePreview({
 
   const buttonStyle: GuiButtonStyle = config.buttonStyle || 'glass';
 
-  const renderWidgetBody = (w: GuiWidgetLayout) => {
+  const renderWidgetBody = (w: GuiWidgetLayout, isSelected: boolean) => {
     const accent = w.color || config.accentHex;
     const localizedText = getWidgetLocalizedText(screenId, w, lang);
     const items = localizedText.split('|').filter(Boolean);
+    const widgetFont = resolveFontFamily(w.fontType);
+    const align: GuiTextAlign = w.textAlign || globalAlign;
+    const dir: GuiTextDirection = w.textDirection || globalDir;
+    const isRtl = dir === 'rtl';
 
     switch (w.kind) {
+      case 'logo': {
+        const mode = config.loadingLogoMode || 'default';
+        const logoAlign: GuiTextAlign = config.loadingLogoAlign || w.textAlign || 'center';
+        const logoScale = config.loadingLogoFontScale ?? 2.2;
+        const logoColor = config.loadingLogoColor || w.color || '#ffffff';
+        const logoText = (config.loadingLogoText || 'MINECRAFT').trim() || 'MINECRAFT';
+
+        if (mode === 'hidden') {
+          return (
+            <div
+              className="widget-inner-title"
+              style={{
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: isSelected ? '1px dashed rgba(255,255,255,0.35)' : '1px dashed rgba(255,255,255,0.12)',
+                borderRadius: 6,
+                background: isSelected ? 'rgba(15, 20, 30, 0.45)' : 'transparent',
+                fontFamily: widgetFont,
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 10.5,
+                  color: 'rgba(203, 213, 225, 0.72)',
+                }}
+              >
+                <EyeOff size={12} strokeWidth={1.75} />
+                <span>{tr(lang, 'ซ่อนโลโก้ Minecraft แล้ว', 'Minecraft Logo Hidden')}</span>
+              </span>
+            </div>
+          );
+        }
+
+        if (mode === 'image') {
+          return (
+            <div
+              className="widget-inner-title"
+              style={{
+                alignItems: alignToFlex(logoAlign),
+                justifyContent: 'center',
+                padding: 2,
+                fontFamily: widgetFont,
+              }}
+            >
+              {loadingLogoUrl ? (
+                <img
+                  src={loadingLogoUrl}
+                  alt="Loading Logo"
+                  draggable={false}
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: '100%',
+                    objectFit: 'contain',
+                    pointerEvents: 'none',
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 20, 30, 0.72)',
+                    border: `1px dashed ${accent}`,
+                    color: '#e2e8f0',
+                    fontSize: 11,
+                  }}
+                >
+                  <ImageIcon size={13} strokeWidth={1.75} color={accent} />
+                  <span>{tr(lang, 'อัปโหลดรูปโลโก้ทางซ้าย', 'Upload custom logo on left')}</span>
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        if (mode === 'text') {
+          return (
+            <div
+              className="widget-inner-title"
+              style={{
+                alignItems: alignToFlex(logoAlign),
+                textAlign: logoAlign,
+                direction: dir,
+                fontFamily: widgetFont,
+              }}
+            >
+              <div
+                style={{
+                  fontSize: Math.max(12, Math.min(34, Math.round(11 * logoScale))),
+                  fontWeight: 800,
+                  letterSpacing: '0.06em',
+                  color: logoColor,
+                  textShadow: '0 2px 10px rgba(0,0,0,0.75)',
+                  lineHeight: 1.1,
+                  width: '100%',
+                  textAlign: logoAlign,
+                }}
+              >
+                {logoText}
+              </div>
+            </div>
+          );
+        }
+
+        // Default vanilla Minecraft logo
+        return (
+          <div
+            className="widget-inner-title"
+            style={{
+              alignItems: alignToFlex(logoAlign),
+              justifyContent: 'center',
+              padding: 2,
+              fontFamily: widgetFont,
+            }}
+          >
+            {vanillaTitleLogoUrl ? (
+              <img
+                src={vanillaTitleLogoUrl}
+                alt="Minecraft"
+                draggable={false}
+                style={{
+                  maxWidth: '94%',
+                  maxHeight: '94%',
+                  objectFit: 'contain',
+                  pointerEvents: 'none',
+                  filter: 'drop-shadow(0 3px 8px rgba(0,0,0,0.65))',
+                }}
+              />
+            ) : (
+              <div
+                style={{
+                  fontSize: 22,
+                  fontWeight: 900,
+                  letterSpacing: '0.12em',
+                  color: '#e5e7eb',
+                  textShadow: '0 3px 0 #374151, 0 5px 12px rgba(0,0,0,0.75)',
+                }}
+              >
+                MINECRAFT
+              </div>
+            )}
+          </div>
+        );
+      }
+
       case 'title': {
         const displayTitle =
           screenId === 'start_screen' && (!w.text || w.text === 'NomeDesu UI')
             ? config.packName || 'NomeDesu UI'
             : items[0];
+
+        // Resolve editable subtitle: NEVER hardcode v1.0.0 · PEADDED Creator on death or other screens!
+        let displaySubtitle = '';
+        const isStartDefaultSub =
+          screenId === 'start_screen' &&
+          (w.subtitle === undefined || w.subtitle === 'v1.0.0 · PEADDED Creator');
+        if (isStartDefaultSub) {
+          displaySubtitle = `v${config.version.join('.')} · ${config.author || 'NomeDesu UI'}`;
+        } else {
+          displaySubtitle = getWidgetLocalizedSubtitle(screenId, w, lang);
+        }
+
         return (
-          <div className="widget-inner-title">
-            <div style={{ fontSize: 16, fontWeight: 700, color: accent, lineHeight: 1.15 }}>
+          <div
+            className="widget-inner-title"
+            style={{
+              textAlign: align,
+              alignItems: alignToFlex(align),
+              direction: dir,
+              fontFamily: widgetFont,
+            }}
+          >
+            <div
+              style={{
+                fontSize: screenId === 'death_screen' ? 20 : 16,
+                fontWeight: 700,
+                color: accent,
+                lineHeight: 1.15,
+                width: '100%',
+                textAlign: align,
+                textShadow: '0 2px 6px rgba(0,0,0,0.6)',
+              }}
+            >
               {displayTitle}
             </div>
-            <div style={{ fontSize: 10, color: '#cbd5e1', marginTop: 2 }}>
-              v{config.version.join('.')} · {config.author || 'NomeDesu UI'}
+            {displaySubtitle.trim().length > 0 && (
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: '#cbd5e1',
+                  marginTop: 3,
+                  width: '100%',
+                  textAlign: align,
+                  textShadow: '0 1px 4px rgba(0,0,0,0.6)',
+                }}
+              >
+                {displaySubtitle}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case 'settings_list': {
+        const catalog = settingsCatalog || [];
+        const activeCat =
+          catalog.find((c) => c.id === activeSettingsCatId) || catalog[0] || null;
+        const isSidebar = w.id === 'nav_sidebar' || w.text === 'sidebar';
+
+        if (isSidebar) {
+          return (
+            <div
+              className="widget-inner-panel"
+              style={{ fontFamily: widgetFont, padding: '5px 6px', gap: 3 }}
+            >
+              <div
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  color: accent,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '0 2px 2px',
+                  borderBottom: '1px solid rgba(255,255,255,0.1)',
+                }}
+              >
+                <span>{tr(lang, 'หมวดตั้งค่าเกม', 'Game Settings')}</span>
+                <span style={{ fontFamily: 'var(--font-mono)', opacity: 0.8 }}>
+                  {catalog.length}
+                </span>
+              </div>
+              <div
+                style={{
+                  flex: 1,
+                  overflowY: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                {catalog.map((cat) => {
+                  const isAct = activeCat?.id === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onSelectSettingsCat?.(cat.id);
+                      }}
+                      style={{
+                        border: isAct
+                          ? `1px solid ${accent}`
+                          : '1px solid rgba(255,255,255,0.06)',
+                        background: isAct
+                          ? 'rgba(59, 130, 246, 0.22)'
+                          : 'rgba(255,255,255,0.03)',
+                        color: isAct ? '#ffffff' : '#cbd5e1',
+                        borderRadius: 4,
+                        padding: '3px 6px',
+                        fontSize: 9.5,
+                        fontWeight: isAct ? 600 : 500,
+                        textAlign: align,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 4,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {lang === 'th' ? cat.titleTh : cat.titleEn}
+                      </span>
+                      <span style={{ fontSize: 8.5, opacity: 0.65 }}>
+                        {cat.options.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+
+        // Settings Content Panel showing real options of the active game category
+        return (
+          <div
+            className="widget-inner-panel"
+            style={{ fontFamily: widgetFont, padding: '6px 8px', gap: 4, direction: dir }}
+          >
+            <div
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                color: accent,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                borderBottom: '1px solid rgba(255,255,255,0.1)',
+                paddingBottom: 3,
+              }}
+            >
+              <span>
+                {activeCat
+                  ? lang === 'th'
+                    ? `${activeCat.titleTh} (${activeCat.titleEn})`
+                    : activeCat.titleEn
+                  : tr(lang, 'ตัวเลือกตั้งค่าเกม', 'Settings Options')}
+              </span>
+              {activeCat && (
+                <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: '#94a3b8' }}>
+                  {activeCat.sourceFile}
+                </span>
+              )}
+            </div>
+            <div
+              style={{
+                flex: 1,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {(activeCat?.options || []).map((opt) => (
+                <div
+                  key={opt.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '3px 6px',
+                    borderRadius: 4,
+                    background:
+                      opt.kind === 'header'
+                        ? 'transparent'
+                        : 'rgba(255,255,255,0.045)',
+                    border:
+                      opt.kind === 'header'
+                        ? 'none'
+                        : '1px solid rgba(255,255,255,0.06)',
+                    flexShrink: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: opt.kind === 'header' ? 9.5 : 9.5,
+                      fontWeight: opt.kind === 'header' ? 700 : 500,
+                      color: opt.kind === 'header' ? accent : '#e2e8f0',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {opt.label}
+                  </span>
+
+                  {opt.kind === 'toggle' && (
+                    <span
+                      style={{
+                        width: 22,
+                        height: 11,
+                        borderRadius: 99,
+                        background: opt.sampleValue === 'OFF' ? 'rgba(148,163,184,0.35)' : accent,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: opt.sampleValue === 'OFF' ? 'flex-start' : 'flex-end',
+                        padding: '0 2px',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          background: '#ffffff',
+                        }}
+                      />
+                    </span>
+                  )}
+
+                  {opt.kind === 'slider' && (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 44,
+                          height: 4,
+                          borderRadius: 99,
+                          background: 'rgba(255,255,255,0.18)',
+                          overflow: 'hidden',
+                          display: 'inline-block',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '62%',
+                            height: '100%',
+                            background: accent,
+                            display: 'block',
+                          }}
+                        />
+                      </span>
+                      <span style={{ fontSize: 8.5, fontFamily: 'var(--font-mono)', color: '#cbd5e1' }}>
+                        {opt.sampleValue || '60%'}
+                      </span>
+                    </span>
+                  )}
+
+                  {opt.kind === 'dropdown' && (
+                    <span
+                      style={{
+                        fontSize: 8.5,
+                        padding: '1px 5px',
+                        borderRadius: 3,
+                        background: 'rgba(15,20,30,0.85)',
+                        border: '1px solid rgba(255,255,255,0.18)',
+                        color: '#e2e8f0',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {opt.sampleValue || 'Default'} ▾
+                    </span>
+                  )}
+
+                  {opt.kind === 'text' && (
+                    <span
+                      style={{
+                        fontSize: 8.5,
+                        padding: '1px 5px',
+                        borderRadius: 3,
+                        background: 'rgba(10,14,22,0.85)',
+                        border: '1px solid rgba(255,255,255,0.14)',
+                        color: '#94a3b8',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {opt.sampleValue || '...'}
+                    </span>
+                  )}
+
+                  {opt.kind === 'button' && (
+                    <span
+                      style={{
+                        fontSize: 8.5,
+                        padding: '1px 6px',
+                        borderRadius: 3,
+                        background: accent,
+                        color: '#ffffff',
+                        fontWeight: 600,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {opt.sampleValue || 'Open'}
+                    </span>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         );
@@ -501,7 +1065,7 @@ export function NomeDesuLivePreview({
       case 'button_group': {
         const btns = getWidgetLocalizedButtons(screenId, w, lang);
         return (
-          <div className="widget-inner-stack">
+          <div className="widget-inner-stack" style={{ fontFamily: widgetFont }}>
             {btns.map((btn, idx) => {
               const actionMeta = getButtonActionMeta(btn.action);
               const targetHint = pickText(lang, actionMeta.shortTarget);
@@ -532,8 +1096,11 @@ export function NomeDesuLivePreview({
                       ? 'rgba(220,228,244,0.42)'
                       : 'rgba(255,255,255,0.22)';
 
-              const showLeftStripe =
+              const showAccentStripe =
                 (buttonStyle === 'glass' && isPrimary) || (isMinimal && isPrimary);
+
+              const effectiveAlign: GuiTextAlign =
+                align === 'center' ? 'center' : isRtl ? 'right' : align;
 
               return (
                 <div
@@ -562,16 +1129,32 @@ export function NomeDesuLivePreview({
                     fontSize: 11,
                     borderRadius: isMinimal ? 2 : 6,
                     borderColor: borderCol,
-                    borderLeftWidth: showLeftStripe ? 3 : 1,
-                    borderLeftColor: showLeftStripe ? accent : borderCol,
+                    borderLeftWidth: !isRtl && showAccentStripe ? 3 : 1,
+                    borderLeftColor: !isRtl && showAccentStripe ? accent : borderCol,
+                    borderRightWidth: isRtl && showAccentStripe ? 3 : 1,
+                    borderRightColor: isRtl && showAccentStripe ? accent : borderCol,
                     background: bgColor,
+                    flexDirection: isRtl ? 'row-reverse' : 'row',
+                    justifyContent:
+                      effectiveAlign === 'center' ? 'center' : 'space-between',
+                    position: 'relative',
                     boxShadow:
                       buttonStyle === 'solid'
                         ? 'inset 0 -2px 0 rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.18)'
                         : undefined,
                   }}
                 >
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden' }}>
+                  <span
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: alignToFlex(effectiveAlign),
+                      flexDirection: isRtl ? 'row-reverse' : 'row',
+                      gap: 5,
+                      overflow: 'hidden',
+                      flex: effectiveAlign === 'center' ? undefined : 1,
+                    }}
+                  >
                     {renderActionIcon(actionMeta.icon, iconColor)}
                     <span
                       style={{
@@ -580,20 +1163,28 @@ export function NomeDesuLivePreview({
                         textOverflow: 'ellipsis',
                         color: '#ffffff',
                         fontWeight: isPrimary ? 600 : 500,
+                        textAlign: effectiveAlign,
+                        direction: dir,
                       }}
                     >
                       {btn.label}
                     </span>
                   </span>
-                  <span className="btn-target-mini">
-                    {btn.action !== 'none' && (
-                      <>
-                        <ArrowRight size={9} strokeWidth={2} />
-                        <span>{targetHint}</span>
-                      </>
-                    )}
-                    {btn.action === 'none' && <ChevronRight size={11} strokeWidth={1.75} />}
-                  </span>
+                  {effectiveAlign !== 'center' && (
+                    <span className="btn-target-mini" style={{ flexDirection: isRtl ? 'row-reverse' : 'row' }}>
+                      {btn.action !== 'none' && (
+                        <>
+                          {isRtl ? (
+                            <ArrowLeft size={9} strokeWidth={2} />
+                          ) : (
+                            <ArrowRight size={9} strokeWidth={2} />
+                          )}
+                          <span>{targetHint}</span>
+                        </>
+                      )}
+                      {btn.action === 'none' && <ChevronRight size={11} strokeWidth={1.75} />}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -603,7 +1194,7 @@ export function NomeDesuLivePreview({
 
       case 'hotbar':
         return (
-          <div className="widget-inner-hotbar">
+          <div className="widget-inner-hotbar" style={{ fontFamily: widgetFont }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
               <div style={{ display: 'flex', gap: 2 }}>
                 {Array.from({ length: 8 }).map((_, i) => (
@@ -640,15 +1231,24 @@ export function NomeDesuLivePreview({
 
       case 'coords':
         return (
-          <div className="widget-inner-badge" style={{ justifyContent: 'flex-start', gap: 6 }}>
+          <div
+            className="widget-inner-badge"
+            style={{
+              justifyContent: alignToFlex(align),
+              flexDirection: isRtl ? 'row-reverse' : 'row',
+              gap: 6,
+              fontFamily: widgetFont,
+              direction: dir,
+            }}
+          >
             <Compass size={12} strokeWidth={1.75} color={accent} />
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>{items[0]}</span>
+            <span style={{ fontSize: 10.5 }}>{items[0]}</span>
           </div>
         );
 
       case 'avatar':
         return (
-          <div className="widget-inner-avatar">
+          <div className="widget-inner-avatar" style={{ fontFamily: widgetFont }}>
             <div
               style={{
                 width: 32,
@@ -667,21 +1267,65 @@ export function NomeDesuLivePreview({
           </div>
         );
 
-      case 'grid':
+      case 'grid': {
+        const isPocket = screenMeta.uiProfile === 'pocket';
+        const cols = isPocket ? 5 : 9;
+        const cellCount = isPocket ? 15 : 27;
         return (
-          <div className="widget-inner-panel">
-            <div style={{ fontSize: 10, fontWeight: 600, color: accent, marginBottom: 4 }}>{items[0]}</div>
-            <div className="inv-grid-mock">
-              {Array.from({ length: 18 }).map((_, i) => (
-                <div key={i} className="inv-cell-mock" />
+          <div className="widget-inner-panel" style={{ fontFamily: widgetFont, direction: dir }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 6,
+                marginBottom: 3,
+              }}
+            >
+              <span style={{ fontSize: 10, fontWeight: 600, color: accent, textAlign: align }}>
+                {items[0]}
+              </span>
+              {screenMeta.uiProfile && (
+                <span
+                  style={{
+                    fontSize: 8.5,
+                    fontWeight: 700,
+                    padding: '1px 5px',
+                    borderRadius: 99,
+                    background: isPocket ? 'rgba(34,197,94,0.18)' : 'rgba(59,130,246,0.2)',
+                    color: isPocket ? '#86efac' : '#93c5fd',
+                    border: `1px solid ${isPocket ? 'rgba(34,197,94,0.4)' : 'rgba(59,130,246,0.4)'}`,
+                  }}
+                >
+                  {isPocket ? 'POCKET' : 'CLASSIC'}
+                </span>
+              )}
+            </div>
+            <div
+              className="inv-grid-mock"
+              style={{
+                gridTemplateColumns: `repeat(${cols}, 1fr)`,
+                gap: isPocket ? 4 : 2.5,
+              }}
+            >
+              {Array.from({ length: cellCount }).map((_, i) => (
+                <div
+                  key={i}
+                  className="inv-cell-mock"
+                  style={{
+                    borderColor: i === 0 ? accent : 'rgba(255,255,255,0.12)',
+                    borderRadius: isPocket ? 5 : 2,
+                  }}
+                />
               ))}
             </div>
           </div>
         );
+      }
 
       case 'chat_box':
         return (
-          <div className="widget-inner-panel" style={{ gap: 3 }}>
+          <div className="widget-inner-panel" style={{ gap: 3, fontFamily: widgetFont, direction: dir }}>
             {items.map((line, i) => (
               <div
                 key={i}
@@ -694,6 +1338,7 @@ export function NomeDesuLivePreview({
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
+                  textAlign: align,
                 }}
               >
                 {line}
@@ -704,8 +1349,18 @@ export function NomeDesuLivePreview({
 
       case 'input_bar':
         return (
-          <div className="widget-inner-badge" style={{ justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 10.5, color: '#94a3b8' }}>{items[0]}</span>
+          <div
+            className="widget-inner-badge"
+            style={{
+              justifyContent: 'space-between',
+              flexDirection: isRtl ? 'row-reverse' : 'row',
+              fontFamily: widgetFont,
+              direction: dir,
+            }}
+          >
+            <span style={{ fontSize: 10.5, color: '#94a3b8', textAlign: align, flex: 1 }}>
+              {items[0]}
+            </span>
             <Send size={12} strokeWidth={1.75} color={accent} />
           </div>
         );
@@ -730,14 +1385,23 @@ export function NomeDesuLivePreview({
 
       case 'badge':
         return (
-          <div className="widget-inner-badge">
-            <span style={{ fontSize: 10.5, fontWeight: 600, color: '#e2e8f0' }}>{items[0]}</span>
+          <div
+            className="widget-inner-badge"
+            style={{
+              justifyContent: alignToFlex(align),
+              fontFamily: widgetFont,
+              direction: dir,
+            }}
+          >
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: '#e2e8f0', textAlign: align }}>
+              {items[0]}
+            </span>
           </div>
         );
 
       default:
         return (
-          <div className="widget-inner-panel">
+          <div className="widget-inner-panel" style={{ fontFamily: widgetFont, direction: dir }}>
             {items.map((line, idx) => (
               <div
                 key={idx}
@@ -748,6 +1412,7 @@ export function NomeDesuLivePreview({
                   padding: '3px 6px',
                   borderRadius: 4,
                   background: idx === 0 ? 'transparent' : 'rgba(255,255,255,0.05)',
+                  textAlign: align,
                 }}
               >
                 {line}
@@ -764,8 +1429,9 @@ export function NomeDesuLivePreview({
     <div
       ref={stageRef}
       tabIndex={0}
+      data-font-rev={fontRevision}
       className={`gui-preview-stage interactive-stage ${showGrid ? 'with-grid' : ''}`}
-      style={{ fontFamily: fontStack }}
+      style={{ fontFamily: globalFontStack }}
       onPointerDown={() => onSelectWidget(null)}
       onKeyDown={handleKeyDown}
     >
@@ -816,7 +1482,7 @@ export function NomeDesuLivePreview({
               </div>
             )}
 
-            {renderWidgetBody(w)}
+            {renderWidgetBody(w, isSelected)}
 
             {isSelected && (
               <div

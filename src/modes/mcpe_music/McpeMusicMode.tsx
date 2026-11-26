@@ -8,6 +8,7 @@ import {
   Loader2,
   PackageCheck,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -33,6 +34,7 @@ import {
 import { formatBytes } from '../../renderer/utils/format';
 import { normalizePackIconFile } from '../../renderer/utils/mediaProcessor';
 import { WaveformCanvas } from '../music_editor/WaveformCanvas';
+import { MusicDiscIcon } from './MusicDiscIcon';
 
 interface McpeMusicModeProps {
   lang: AppLanguage;
@@ -42,6 +44,7 @@ interface McpeMusicModeProps {
 
 export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModeProps) {
   const [musicState, setMusicState] = useState<McpeMusicState | null>(null);
+  const [discTextures, setDiscTextures] = useState<Record<string, string>>({});
   const [category, setCategory] = useState<McpeMusicCategory | 'all' | 'replaced'>('all');
   const [search, setSearch] = useState('');
   const [selectedSoundId, setSelectedSoundId] = useState<string>('music.menu');
@@ -78,6 +81,7 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
 
   useEffect(() => {
     void window.peadded.getMcpeMusicState().then(setMusicState);
+    void window.peadded.getDiscTextures().then(setDiscTextures);
     return () => {
       editorAudioRef.current?.pause();
       savedAudioRef.current?.pause();
@@ -200,6 +204,48 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
     savedAudioRef.current = audio;
     setPreviewingSavedId(soundId);
     void audio.play();
+  };
+
+  const handleLoadSavedForEdit = async (soundId: string) => {
+    const rep = replacementMap.get(soundId);
+    if (!rep) return;
+    try {
+      const bytes = await window.peadded.readMcpeTrackAudio(soundId);
+      if (!bytes) {
+        onToast(tr(lang, 'ไม่พบไฟล์เสียงที่บันทึกไว้', 'Saved audio file not found'));
+        return;
+      }
+      stopSavedPreview();
+      editorAudioRef.current?.pause();
+      setIsPlaying(false);
+      if (editorUrlRef.current) URL.revokeObjectURL(editorUrlRef.current);
+
+      const copy = new Uint8Array(bytes);
+      const decoded = await decodeAudioBytes(copy);
+      const wave = extractWaveformPeaks(decoded, 128);
+      const url = URL.createObjectURL(new Blob([copy], { type: 'audio/ogg' }));
+      editorUrlRef.current = url;
+      const audio = new Audio(url);
+      audio.volume = Math.max(0, Math.min(1, rep.volume));
+      audio.onended = () => setIsPlaying(false);
+      editorAudioRef.current = audio;
+
+      setSelectedSoundId(soundId);
+      setRawBytes(copy);
+      setPickedName(rep.fileName);
+      setPickedSize(copy.byteLength);
+      setPeaks(wave);
+      setDuration(decoded.duration);
+      setTrimStart(0);
+      setTrimEnd(decoded.duration);
+      setVolume(rep.volume);
+      setFadeIn(0);
+      setFadeOut(0);
+      setCurrentTime(0);
+      onToast(tr(lang, `โหลด "${rep.fileName}" เข้าสู่ตัวแก้ไขแล้ว`, `Loaded "${rep.fileName}" into editor`));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'โหลดเสียงไม่สำเร็จ', 'Failed to load track'));
+    }
   };
 
   const handlePickAudio = async () => {
@@ -619,6 +665,13 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                   className={`mcpe-track-row ${isSelected ? 'active' : ''}`}
                   onClick={() => setSelectedSoundId(slot.id)}
                 >
+                  {slot.soundCategory === 'record' && (
+                    <MusicDiscIcon
+                      soundId={slot.id}
+                      textureUrl={discTextures[slot.id]}
+                      size={30}
+                    />
+                  )}
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 13, fontWeight: 600 }}>{slotTitle}</span>
@@ -669,6 +722,18 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                       </button>
                       <button
                         type="button"
+                        className="icon-btn"
+                        style={{ width: 28, height: 28 }}
+                        title={tr(lang, 'แก้ไขเพลงที่บันทึกไว้', 'Edit saved track')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleLoadSavedForEdit(slot.id);
+                        }}
+                      >
+                        <Pencil size={12} strokeWidth={1.75} />
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-sm"
                         style={{ height: 28, padding: '0 8px' }}
                         title={tr(lang, 'รีเซ็ตเพลงนี้กลับเป็นเพลงเดิมของเกม', 'Reset track to default')}
@@ -711,36 +776,55 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                   borderBottom: '1px solid var(--border-subtle)',
                 }}
               >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <h2 style={{ fontSize: 16, fontWeight: 700 }}>{pickText(lang, selectedSlot.title)}</h2>
-                    <span className="tag tag-neutral" style={{ fontFamily: 'var(--font-mono)' }}>
-                      {selectedSlot.id}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
-                    {selectedReplacement
-                      ? tr(
-                          lang,
-                          `แทนที่อยู่ด้วย: ${selectedReplacement.fileName} (${formatDuration(selectedReplacement.durationSec)}, ความดัง ${Math.round(selectedReplacement.volume * 100)}%)`,
-                          `Replaced with: ${selectedReplacement.fileName} (${formatDuration(selectedReplacement.durationSec)}, Vol ${Math.round(selectedReplacement.volume * 100)}%)`,
-                        )
-                      : tr(lang, 'สถานะปัจจุบัน: ใช้เพลงเดิมของเกม', 'Status: Using original game music (Vanilla)')}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  {selectedSlot.soundCategory === 'record' && (
+                    <MusicDiscIcon
+                      soundId={selectedSlot.id}
+                      textureUrl={discTextures[selectedSlot.id]}
+                      size={46}
+                    />
+                  )}
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <h2 style={{ fontSize: 16, fontWeight: 700 }}>{pickText(lang, selectedSlot.title)}</h2>
+                      <span className="tag tag-neutral" style={{ fontFamily: 'var(--font-mono)' }}>
+                        {selectedSlot.id}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
+                      {selectedReplacement
+                        ? tr(
+                            lang,
+                            `แทนที่อยู่ด้วย: ${selectedReplacement.fileName} (${formatDuration(selectedReplacement.durationSec)}, ความดัง ${Math.round(selectedReplacement.volume * 100)}%)`,
+                            `Replaced with: ${selectedReplacement.fileName} (${formatDuration(selectedReplacement.durationSec)}, Vol ${Math.round(selectedReplacement.volume * 100)}%)`,
+                          )
+                        : tr(lang, 'สถานะปัจจุบัน: ใช้เพลงเดิมของเกม', 'Status: Using original game music (Vanilla)')}
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {selectedReplacement && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() =>
-                        void handleResetTrack(selectedSlot.id, pickText(lang, selectedSlot.title))
-                      }
-                    >
-                      <RotateCcw size={13} strokeWidth={1.75} />
-                      <span>{tr(lang, 'Reset เพลงนี้', 'Reset Track')}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleLoadSavedForEdit(selectedSlot.id)}
+                      >
+                        <Pencil size={13} strokeWidth={1.75} />
+                        <span>{tr(lang, 'แก้ไขเพลงนี้', 'Edit Saved')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          void handleResetTrack(selectedSlot.id, pickText(lang, selectedSlot.title))
+                        }
+                      >
+                        <RotateCcw size={13} strokeWidth={1.75} />
+                        <span>{tr(lang, 'Reset เพลงนี้', 'Reset Track')}</span>
+                      </button>
+                    </>
                   )}
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => void handlePickAudio()}>
                     <FolderOpen size={14} strokeWidth={1.75} />

@@ -290,4 +290,6 @@ export const MCPE_MUSIC_CATALOG: McpeMusicSlotDef[] = [
     soundCategory: 'record',
   },
   { id: 'record.precipice', title: { th: 'แผ่นเสียง Precipice', en: 'Music Disc: Precipice' }, subtitle: { th: 'record.precipice · Aaron Cherof', en: 'record.precipice · Aaron Cherof' }, category: 'discs', soundCategory: 'record' },
+  { id: 'record.tears', title: { th: 'แผ่นเสียง Tears', en: 'Music Disc: Tears' }, subtitle: { th: 'record.tears · Amos Roddy', en: 'record.tears · Amos Roddy' }, category: 'discs', soundCategory: 'record' },
+  { id: 'record.lava_chicken', title: { th: 'แผ่นเสียง Lava Chicken', en: 'Music Disc: Lava Chicken' }, subtitle: { th: 'record.lava_chicken · Hyper Potions', en: 'record.lava_chicken · Hyper Potions' }, category: 'discs', soundCategory: 'record' },
 ];

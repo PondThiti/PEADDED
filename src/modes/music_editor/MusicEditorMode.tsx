@@ -8,14 +8,16 @@ import {
   Loader2,
   Music,
   Pause,
+  Pencil,
   Play,
   Repeat,
   SkipForward,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import { pickText, tr } from '../../shared/i18n';
-import type { AppLanguage, ModeId, MusicSlotId, ProjectRecord } from '../../shared/types';
+import type { AppLanguage, ModeId, MusicSlotId, MusicTrackMeta, ProjectRecord } from '../../shared/types';
 import {
   convertAudioBytesToOgg,
   decodeAudioBytes,
@@ -102,9 +104,14 @@ export function MusicEditorMode({
   const [converting, setConverting] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [progressPct, setProgressPct] = useState(0);
+  const [editingSlot, setEditingSlot] = useState<MusicSlotId | null>(null);
+  const [loadingTrackSlot, setLoadingTrackSlot] = useState<MusicSlotId | null>(null);
+  const [previewingSavedSlot, setPreviewingSavedSlot] = useState<MusicSlotId | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const savedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const savedUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!activeProject) {
@@ -119,9 +126,129 @@ export function MusicEditorMode({
   useEffect(() => {
     return () => {
       audioRef.current?.pause();
+      savedAudioRef.current?.pause();
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+      if (savedUrlRef.current) URL.revokeObjectURL(savedUrlRef.current);
     };
   }, []);
+
+  const stopSavedPreview = () => {
+    savedAudioRef.current?.pause();
+    if (savedUrlRef.current) {
+      URL.revokeObjectURL(savedUrlRef.current);
+      savedUrlRef.current = null;
+    }
+    setPreviewingSavedSlot(null);
+  };
+
+  const loadAudioBytesIntoEditor = async (
+    bytes: Uint8Array,
+    name: string,
+    opts?: { volume?: number; loop?: boolean; slot?: MusicSlotId; editingFromSlot?: MusicSlotId | null },
+  ) => {
+    stopSavedPreview();
+    audioRef.current?.pause();
+    setIsPlaying(false);
+    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+
+    const decoded = await decodeAudioBytes(bytes);
+    const wave = extractWaveformPeaks(decoded, 128);
+    const nextVol = opts?.volume ?? volume;
+
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
+    objectUrlRef.current = url;
+    const audio = new Audio(url);
+    audio.volume = Math.max(0, Math.min(1, nextVol));
+    audio.onended = () => setIsPlaying(false);
+    audioRef.current = audio;
+
+    setRawBytes(bytes);
+    setPickedName(name);
+    setPickedSize(bytes.byteLength);
+    setPeaks(wave);
+    setDuration(decoded.duration);
+    setTrimStart(0);
+    setTrimEnd(decoded.duration);
+    setCurrentTime(0);
+    if (opts?.volume !== undefined) setVolume(opts.volume);
+    if (opts?.loop !== undefined) setLoop(opts.loop);
+    if (opts?.slot !== undefined) setSlot(opts.slot);
+    if (opts?.editingFromSlot !== undefined) setEditingSlot(opts.editingFromSlot);
+  };
+
+  const handleEditSavedTrack = async (track: MusicTrackMeta) => {
+    if (!activeProject) return;
+    setLoadingTrackSlot(track.slot);
+    try {
+      const audioBytes = await window.peadded.readProjectMusicAudio(activeProject.id, track.slot);
+      if (!audioBytes) {
+        onToast(tr(lang, 'ไม่พบไฟล์เสียงที่บันทึกไว้ในโปรเจกต์', 'Saved audio file not found in project'));
+        return;
+      }
+      const copy = new Uint8Array(audioBytes);
+      setFadeIn(0);
+      setFadeOut(0);
+      setNormalize(false);
+      await loadAudioBytesIntoEditor(copy, track.fileName, {
+        volume: track.volume,
+        loop: track.loop,
+        slot: track.slot,
+        editingFromSlot: track.slot,
+      });
+      onToast(
+        tr(
+          lang,
+          `โหลดเพลง "${track.fileName}" (${track.slot}) เข้าสู่ตัวแก้ไขแล้ว`,
+          `Loaded "${track.fileName}" (${track.slot}) into editor`,
+        ),
+      );
+    } catch (err) {
+      onToast(
+        err instanceof Error
+          ? tr(lang, `เปิดแก้ไขเพลงไม่ได้: ${err.message}`, `Failed to load track: ${err.message}`)
+          : tr(lang, 'เปิดแก้ไขเพลงไม่ได้', 'Failed to load track'),
+      );
+    } finally {
+      setLoadingTrackSlot(null);
+    }
+  };
+
+  const handleToggleSavedPreview = async (trackSlot: MusicSlotId) => {
+    if (!activeProject) return;
+    if (previewingSavedSlot === trackSlot) {
+      stopSavedPreview();
+      return;
+    }
+    stopSavedPreview();
+    audioRef.current?.pause();
+    setIsPlaying(false);
+    const bytes = await window.peadded.readProjectMusicAudio(activeProject.id, trackSlot);
+    if (!bytes) {
+      onToast(tr(lang, 'ไม่พบไฟล์เสียงที่บันทึกไว้', 'Saved audio file not found'));
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'audio/ogg' }));
+    savedUrlRef.current = url;
+    const audio = new Audio(url);
+    audio.onended = () => setPreviewingSavedSlot(null);
+    savedAudioRef.current = audio;
+    setPreviewingSavedSlot(trackSlot);
+    void audio.play();
+  };
+
+  const handleCancelEdit = () => {
+    setEditingSlot(null);
+    audioRef.current?.pause();
+    setIsPlaying(false);
+    setRawBytes(null);
+    setPickedName('');
+    setPickedSize(0);
+    setPeaks([]);
+    setDuration(0);
+    setTrimStart(0);
+    setTrimEnd(0);
+    setCurrentTime(0);
+  };
 
   useEffect(() => {
     if (audioRef.current) {
@@ -172,30 +299,8 @@ export function MusicEditorMode({
     try {
       const picked = await window.peadded.pickAudioFile();
       if (!picked) return;
-
-      audioRef.current?.pause();
-      setIsPlaying(false);
-      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-
       const bytes = new Uint8Array(picked.bytes);
-      const decoded = await decodeAudioBytes(bytes);
-      const wave = extractWaveformPeaks(decoded, 128);
-
-      const url = URL.createObjectURL(new Blob([bytes]));
-      objectUrlRef.current = url;
-      const audio = new Audio(url);
-      audio.volume = Math.max(0, Math.min(1, volume));
-      audio.onended = () => setIsPlaying(false);
-      audioRef.current = audio;
-
-      setRawBytes(bytes);
-      setPickedName(picked.name);
-      setPickedSize(picked.size);
-      setPeaks(wave);
-      setDuration(decoded.duration);
-      setTrimStart(0);
-      setTrimEnd(decoded.duration);
-      setCurrentTime(0);
+      await loadAudioBytesIntoEditor(bytes, picked.name);
     } catch (err) {
       onToast(
         err instanceof Error
@@ -255,7 +360,8 @@ export function MusicEditorMode({
       const res = await window.peadded.saveProjectMusic({
         projectId: activeProject.id,
         slot,
-        fileName: pickedName,
+        previousSlot: editingSlot && editingSlot !== slot ? editingSlot : undefined,
+        fileName: pickedName.trim() || 'custom_track.ogg',
         oggBytes: converted.oggBytes,
         durationSec: converted.durationSec,
         trimStartSec: trimStart,
@@ -264,7 +370,13 @@ export function MusicEditorMode({
         volume,
       });
       onStateRefresh(res.state);
-      onToast(tr(lang, `แทนที่เพลงในช่อง ${slot} แล้ว`, `Replaced music in slot ${slot}`));
+      const wasEditing = editingSlot !== null;
+      setEditingSlot(null);
+      onToast(
+        wasEditing
+          ? tr(lang, `บันทึกการแก้ไขเพลงในช่อง ${slot} แล้ว`, `Saved changes to track in slot ${slot}`)
+          : tr(lang, `แทนที่เพลงในช่อง ${slot} แล้ว`, `Replaced music in slot ${slot}`),
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr(lang, 'บันทึกเพลงไม่สำเร็จ', 'Failed to save track'));
     } finally {
@@ -516,6 +628,34 @@ export function MusicEditorMode({
               </button>
             </div>
 
+            {editingSlot && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: 'var(--accent-soft)',
+                  border: '1px solid var(--accent)',
+                  fontSize: 12.5,
+                }}
+              >
+                <span>
+                  {tr(
+                    lang,
+                    `กำลังแก้ไขเพลงที่บันทึกไว้ในช่อง ${editingSlot} — สามารถเปลี่ยนชื่อ ตัดช่วง ปรับความดัง ย้ายช่อง หรือเลือกไฟล์ใหม่แล้วกดบันทึกได้เลย`,
+                    `Editing saved track from ${editingSlot} — rename, re-trim, adjust volume, move slot, or pick a new file and save.`,
+                  )}
+                </span>
+                <button type="button" className="btn btn-sm" onClick={handleCancelEdit}>
+                  <X size={13} strokeWidth={1.75} />
+                  <span>{tr(lang, 'ยกเลิกแก้ไข', 'Cancel Edit')}</span>
+                </button>
+              </div>
+            )}
+
             {rawBytes ? (
               <>
                 <div
@@ -527,7 +667,7 @@ export function MusicEditorMode({
                     flexWrap: 'wrap',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
                     <button type="button" className="btn btn-primary" onClick={togglePlay}>
                       {isPlaying ? (
                         <Pause size={15} strokeWidth={1.75} />
@@ -540,9 +680,15 @@ export function MusicEditorMode({
                           : tr(lang, 'เล่นตัวอย่าง', 'Play')}
                       </span>
                     </button>
-                    <div>
-                      <div style={{ fontSize: 13.5, fontWeight: 600 }}>{pickedName}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <input
+                        className="input"
+                        style={{ height: 30, fontSize: 13, fontWeight: 600, maxWidth: 320 }}
+                        value={pickedName}
+                        onChange={(e) => setPickedName(e.target.value)}
+                        placeholder={tr(lang, 'ชื่อเพลง', 'Track name')}
+                      />
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
                         {formatBytes(pickedSize)} · {tr(lang, 'ช่วงที่เลือก', 'Selected')}{' '}
                         {formatDuration(trimStart)} – {formatDuration(trimEnd)} (
                         {tr(lang, 'ยาว', 'length')} {formatDuration(Math.max(0, trimEnd - trimStart))})
@@ -692,7 +838,11 @@ export function MusicEditorMode({
                         </span>
                       </>
                     ) : (
-                      <span>{tr(lang, 'แทนที่เพลงในโปรเจกต์ (.ogg)', 'Replace Track in Project (.ogg)')}</span>
+                      <span>
+                        {editingSlot
+                          ? tr(lang, 'บันทึกการแก้ไขเพลง (.ogg)', 'Save Track Changes (.ogg)')
+                          : tr(lang, 'แทนที่เพลงในโปรเจกต์ (.ogg)', 'Replace Track in Project (.ogg)')}
+                      </span>
                     )}
                   </button>
                 </div>
@@ -731,26 +881,72 @@ export function MusicEditorMode({
               </div>
             ) : (
               <div className="activity-list">
-                {activeProject.tracks.map((trItem) => (
-                  <div key={trItem.slot} className="activity-row">
-                    <div>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>{trItem.fileName}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                        {trItem.slot} · {trItem.relativePath} · {formatDuration(trItem.durationSec)} ·{' '}
-                        {tr(lang, 'ดัง', 'Vol')} {Math.round(trItem.volume * 100)}%{' '}
-                        {trItem.loop ? '· Loop' : ''}
+                {activeProject.tracks.map((trItem) => {
+                  const isEditingThis = editingSlot === trItem.slot;
+                  const isLoadingThis = loadingTrackSlot === trItem.slot;
+                  const isPlayingThis = previewingSavedSlot === trItem.slot;
+                  return (
+                    <div
+                      key={trItem.slot}
+                      className="activity-row"
+                      style={
+                        isEditingThis
+                          ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
+                          : undefined
+                      }
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>{trItem.fileName}</span>
+                          {isEditingThis && (
+                            <span className="tag tag-accent">
+                              {tr(lang, 'กำลังแก้ไข', 'Editing')}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          {trItem.slot} · {trItem.relativePath} · {formatDuration(trItem.durationSec)} ·{' '}
+                          {tr(lang, 'ดัง', 'Vol')} {Math.round(trItem.volume * 100)}%{' '}
+                          {trItem.loop ? '· Loop' : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void handleToggleSavedPreview(trItem.slot)}
+                          title={isPlayingThis ? tr(lang, 'หยุดฟัง', 'Stop') : tr(lang, 'ฟังเพลง', 'Play')}
+                        >
+                          {isPlayingThis ? <Pause size={13} strokeWidth={1.75} /> : <Play size={13} strokeWidth={1.75} />}
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isEditingThis ? 'btn-primary' : ''}`}
+                          disabled={isLoadingThis}
+                          onClick={() => void handleEditSavedTrack(trItem)}
+                        >
+                          {isLoadingThis ? (
+                            <Loader2 size={13} strokeWidth={1.75} className="spin" />
+                          ) : (
+                            <Pencil size={13} strokeWidth={1.75} />
+                          )}
+                          <span>{tr(lang, 'แก้ไข', 'Edit')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            if (editingSlot === trItem.slot) handleCancelEdit();
+                            void handleRemoveTrack(trItem.slot);
+                          }}
+                        >
+                          <Trash2 size={13} strokeWidth={1.75} />
+                          <span>{tr(lang, 'ลบ', 'Remove')}</span>
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleRemoveTrack(trItem.slot)}
-                    >
-                      <Trash2 size={13} strokeWidth={1.75} />
-                      <span>{tr(lang, 'ลบ', 'Remove')}</span>
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

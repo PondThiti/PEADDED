@@ -677,14 +677,14 @@ export function AiChatPanel({
           </button>
         </div>
 
-        {/* Row 2: Always-accessible Model & Effort Controls */}
-        <div className="ai-quick-controls">
-          <div className="ai-quick-field">
-            <label className="ai-quick-label">
-              <Cpu size={11} strokeWidth={1.8} />
-              <span>{tr(lang, 'โมเดล (Model)', 'Model')}</span>
-            </label>
-            {activeProvider === 'antigravity' ? (
+        {/* Row 2: Model & Effort Controls (Antigravity only — API uses Model (Custom) directly) */}
+        {activeProvider === 'antigravity' && (
+          <div className="ai-quick-controls">
+            <div className="ai-quick-field">
+              <label className="ai-quick-label">
+                <Cpu size={11} strokeWidth={1.8} />
+                <span>{tr(lang, 'โมเดล (Model)', 'Model')}</span>
+              </label>
               <select
                 className="select ai-quick-select"
                 value={selectedAgyModelValue}
@@ -701,55 +701,37 @@ export function AiChatPanel({
                   </option>
                 ))}
               </select>
-            ) : (
-              <input
-                type="text"
-                className="input ai-quick-select"
-                value={modelInput}
-                onChange={(e) => setModelInput(e.target.value)}
-                onBlur={() => {
-                  if (modelInput.trim() !== config.api.model.trim()) {
-                    void onUpdateConfig({ api: { model: modelInput } });
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && modelInput.trim() !== config.api.model.trim()) {
-                    void onUpdateConfig({ api: { model: modelInput } });
-                  }
-                }}
-                placeholder={tr(lang, 'พิมพ์ชื่อโมเดลเอง เช่น gpt-4o-mini', 'Type model name, e.g. gpt-4o-mini')}
-              />
-            )}
-          </div>
+            </div>
 
-          <div className="ai-quick-field" style={{ flex: '0 0 128px' }}>
-            <label className="ai-quick-label">
-              <Gauge size={11} strokeWidth={1.8} />
-              <span>Effort</span>
-            </label>
-            <select
-              className="select ai-quick-select"
-              value={currentEffort}
-              disabled={agyEffortUnsupported}
-              title={
-                agyEffortUnsupported
-                  ? tr(lang, 'โมเดลนี้ไม่รองรับการปรับ Effort', 'This model does not support custom effort')
-                  : tr(lang, 'ระดับความลึกในการคิดของ AI', 'Reasoning effort level')
-              }
-              onChange={(e) => void handleChangeEffortQuick(e.target.value as AIEffortLevel)}
-            >
-              {agyEffortUnsupported ? (
-                <option value="">N/A</option>
-              ) : (
-                visibleEffortOptions.map((opt) => (
-                  <option key={opt.value || 'auto'} value={opt.value}>
-                    {lang === 'th' ? opt.thLabel : opt.label}
-                  </option>
-                ))
-              )}
-            </select>
+            <div className="ai-quick-field" style={{ flex: '0 0 128px' }}>
+              <label className="ai-quick-label">
+                <Gauge size={11} strokeWidth={1.8} />
+                <span>Effort</span>
+              </label>
+              <select
+                className="select ai-quick-select"
+                value={currentEffort}
+                disabled={agyEffortUnsupported}
+                title={
+                  agyEffortUnsupported
+                    ? tr(lang, 'โมเดลนี้ไม่รองรับการปรับ Effort', 'This model does not support custom effort')
+                    : tr(lang, 'ระดับความลึกในการคิดของ AI', 'Reasoning effort level')
+                }
+                onChange={(e) => void handleChangeEffortQuick(e.target.value as AIEffortLevel)}
+              >
+                {agyEffortUnsupported ? (
+                  <option value="">N/A</option>
+                ) : (
+                  visibleEffortOptions.map((opt) => (
+                    <option key={opt.value || 'auto'} value={opt.value}>
+                      {lang === 'th' ? opt.thLabel : opt.label}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Row 3: Workspace Folder Bar for Direct File Editing */}
         <div className="ai-workspace-bar">
@@ -913,11 +895,17 @@ export function AiChatPanel({
               )}
             </div>
             <div style={{ fontSize: 12 }}>
-              {tr(
-                lang,
-                'ตั้งค่า Model กับ Effort ด้านบน หรือกดปุ่ม + ด้านล่างเพื่อแนบไฟล์ .json / .log / เพลง',
-                'Set Model & Effort above, or click + below to attach .json, .log, or audio files.',
-              )}
+              {activeProvider === 'api'
+                ? tr(
+                    lang,
+                    'พิมพ์ชื่อโมเดลในช่อง Model (Custom) ที่การตั้งค่า API หรือกดปุ่ม + ด้านล่างเพื่อแนบไฟล์ .json / .log / เพลง',
+                    'Enter your model name in Model (Custom) in API settings, or click + below to attach .json, .log, or audio files.',
+                  )
+                : tr(
+                    lang,
+                    'ตั้งค่า Model กับ Effort ด้านบน หรือกดปุ่ม + ด้านล่างเพื่อแนบไฟล์ .json / .log / เพลง',
+                    'Set Model & Effort above, or click + below to attach .json, .log, or audio files.',
+                  )}
             </div>
           </div>
         ) : (
