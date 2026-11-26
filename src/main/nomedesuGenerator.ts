@@ -4,25 +4,40 @@ import path from 'node:path';
 import {
   createDefaultScreenLayouts,
   getButtonActionMeta,
+  getScreenMeta,
   GUI_SCREEN_CATALOG,
   mergeScreenLayouts,
+  resolveBedrockButtonName,
+  type GuiButtonIconId,
+  type GuiScreenId,
   type GuiScreenLayout,
   type GuiScreenMeta,
   type GuiWidgetLayout,
 } from '../shared/guiScreens';
 import type {
   AnimePresetId,
+  GuiButtonStyle,
   GuiConfig,
   GuiMediaPayload,
   LoadedGuiProjectMedia,
   MusicTrackMeta,
+  NomeDesuFontType,
 } from '../shared/types';
-import { createSolidPng, encodePngRgba, hexToRgb } from './pngEncoder';
+import {
+  createBorderFramePng,
+  createHotbarSelectorPng,
+  createRoundedNineSlicePng,
+  createSolidPng,
+  createUiIconPng,
+  encodePngRgba,
+  hexToRgb,
+  type RgbaTuple,
+} from './pngEncoder';
 import { StreamingZipWriter } from './streamingZip';
 
 export const DEFAULT_GUI_CONFIG: GuiConfig = {
   packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.7',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.8',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -31,10 +46,11 @@ export const DEFAULT_GUI_CONFIG: GuiConfig = {
   frameDuration: 0.04,
   frameCount: 12,
   accentHex: '#3b82f6',
+  buttonStyle: 'glass',
   gradientAlpha: 0.78,
   blackOverlayAlpha: 0.65,
   useGradientRenderer: true,
-  fontType: 'NotoSans',
+  fontType: 'smooth',
   hideEnchantedText: true,
   enableChunkPosition: true,
   enableHighlightItems: true,
@@ -49,12 +65,58 @@ export const DEFAULT_GUI_CONFIG: GuiConfig = {
   screens: createDefaultScreenLayouts(),
 };
 
+const CUSTOM_LAYOUT_SCREEN_IDS = new Set<GuiScreenId>([
+  'start_screen',
+  'pause_screen',
+  'death_screen',
+  'progress_screen',
+]);
+
+const UI_ICON_LIST: string[] = [
+  'play',
+  'settings',
+  'store',
+  'skin',
+  'achievements',
+  'create',
+  'friends',
+  'servers',
+  'resume',
+  'quit',
+  'exit',
+  'respawn',
+  'menu',
+  'back',
+  'invite',
+  'help',
+  'chevron',
+  'compass',
+];
+
+const NINESLICE_16_4 = JSON.stringify({ base_size: [16, 16], nineslice_size: 4 }, null, 2);
+const NINESLICE_16_2 = JSON.stringify({ base_size: [16, 16], nineslice_size: 2 }, null, 2);
+
+const FADE_SCREEN_ANIMATIONS = [
+  '@common.screen_exit_animation_push_fade',
+  '@common.screen_exit_animation_pop_fade',
+  '@common.screen_entrance_animation_push_fade',
+  '@common.screen_entrance_animation_pop_fade',
+];
+
 function clamp01(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
 function pct(n: number): string {
   return `${Number(n.toFixed(1))}%`;
+}
+
+function pad3(n: number): string {
+  return String(n).padStart(3, '0');
 }
 
 function rgbFloat(hex: string): [number, number, number] {
@@ -64,6 +126,55 @@ function rgbFloat(hex: string): [number, number, number] {
     Number((g / 255).toFixed(3)),
     Number((b / 255).toFixed(3)),
   ];
+}
+
+function normalizeHexTag(hex: string): string {
+  const clean = hex.replace('#', '').trim().toLowerCase();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  return /^[0-9a-f]{6}$/.test(full) ? full : '3b82f6';
+}
+
+function mixRgb(a: [number, number, number], b: [number, number, number], t: number): [number, number, number] {
+  return [
+    clampByte(a[0] * (1 - t) + b[0] * t),
+    clampByte(a[1] * (1 - t) + b[1] * t),
+    clampByte(a[2] * (1 - t) + b[2] * t),
+  ];
+}
+
+function hasNonAscii(text: string): boolean {
+  return /[^\x20-\x7E]/.test(text);
+}
+
+/**
+ * Maps PEADDED font choices to guaranteed built-in Minecraft Bedrock font_type values.
+ * Avoids invisible labels caused by unregistered custom TTF names without font_metadata.json.
+ */
+function resolveBedrockFont(
+  fontType: NomeDesuFontType | string | undefined,
+  role: 'title' | 'button' | 'body',
+  sampleText = '',
+): 'smooth' | 'default' | 'MinecraftTen' {
+  if (fontType === 'default' || fontType === 'ComicRelief') {
+    return 'default';
+  }
+  if (role === 'title' && (fontType === 'MinecraftTen' || fontType === 'SamsungOne700' || !hasNonAscii(sampleText))) {
+    if (fontType === 'MinecraftTen' || fontType === 'SamsungOne700') {
+      return hasNonAscii(sampleText) ? 'smooth' : 'MinecraftTen';
+    }
+  }
+  return 'smooth';
+}
+
+function resolveActionIconPath(icon: GuiButtonIconId): string {
+  if (icon === 'none') return '';
+  return `nomedesu_res/nomedesu_icon/${icon}`;
 }
 
 function renderAnimeFramePng(
@@ -294,118 +405,92 @@ function normalizePackFrameDuration(raw?: number, fallback = 0.04): number {
   return Number(Math.max(MIN_PACK_FRAME_DURATION, Math.min(MAX_PACK_FRAME_DURATION, val)).toFixed(3));
 }
 
+/**
+ * Generates rock-solid single-chain stack_panel offset animations modeled after Solo Leveling UI's rg_bg.
+ * Eliminates frame timer drift and supports 2..120 background frames and 1..60 green-screen overlay frames.
+ */
 function buildFrameChainJson(
+  bgAnimated: boolean,
   bgFrameCount: number,
   bgFrameDuration: number,
   overlayFrameCount: number,
   overlayFrameDuration: number,
   overlayFill: boolean,
 ): Record<string, unknown> {
-  const count = Math.max(2, Math.min(MAX_BG_PACK_FRAMES, Math.round(bgFrameCount)));
   const safeBgDur = normalizePackFrameDuration(bgFrameDuration, 0.04);
-  const controls: Array<Record<string, unknown>> = [];
+  const safeOvDur = normalizePackFrameDuration(overlayFrameDuration, 0.05);
   const anims: Record<string, unknown> = {};
-  const visibleOffset: [number, number] = [0, 0];
-  const hiddenOffset: [string, number] = ['200%', 0];
-  const restDuration = Number(((count - 1) * safeBgDur).toFixed(3));
 
-  for (let i = 0; i < count; i++) {
-    const showName = `nomedesu_frame_show_${i}`;
-    const hideName = `nomedesu_frame_hide_${i}`;
-    const initName = `nomedesu_frame_init_${i}`;
-
-    anims[showName] = {
-      anim_type: 'offset',
-      easing: 'linear',
-      duration: '$nomedesu_frame_duration',
-      from: visibleOffset,
-      to: visibleOffset,
-      next: `@nomedesu_background.${hideName}`,
-    };
-
-    anims[hideName] = {
-      anim_type: 'offset',
-      easing: 'linear',
-      duration: restDuration,
-      from: hiddenOffset,
-      to: hiddenOffset,
-      next: `@nomedesu_background.${showName}`,
-    };
-
-    if (i > 0) {
-      anims[initName] = {
-        anim_type: 'offset',
-        easing: 'linear',
-        duration: Number((i * safeBgDur).toFixed(3)),
-        from: hiddenOffset,
-        to: hiddenOffset,
-        next: `@nomedesu_background.${showName}`,
-      };
-    }
-
-    controls.push({
-      [`frame_${i}@nomedesu_background.nomedesu_animation_bg_path`]: {
-        $nomedesu_image_frame: `${i}`,
-        offset: i === 0 ? visibleOffset : hiddenOffset,
-        anims: [`@nomedesu_background.${i === 0 ? showName : initName}`],
-      },
-    });
-  }
-
-  // Optional chroma-keyed green screen overlay animation layer
-  const overlayControls: Array<Record<string, unknown>> = [];
-  if (overlayFrameCount === 1) {
-    overlayControls.push({
-      'overlay_frame_0@nomedesu_background.nomedesu_overlay_bg_path': {
-        $nomedesu_overlay_frame: '0',
-      },
-    });
-  } else if (overlayFrameCount >= 2) {
-    const oCount = Math.min(MAX_OVERLAY_PACK_FRAMES, Math.round(overlayFrameCount));
-    const safeOvDur = normalizePackFrameDuration(overlayFrameDuration, 0.05);
-    const oRest = Number(((oCount - 1) * safeOvDur).toFixed(3));
-    for (let i = 0; i < oCount; i++) {
-      const showName = `nomedesu_overlay_show_${i}`;
-      const hideName = `nomedesu_overlay_hide_${i}`;
-      const initName = `nomedesu_overlay_init_${i}`;
-
-      anims[showName] = {
-        anim_type: 'offset',
-        easing: 'linear',
-        duration: '$nomedesu_overlay_frame_duration',
-        from: visibleOffset,
-        to: visibleOffset,
-        next: `@nomedesu_background.${hideName}`,
-      };
-
-      anims[hideName] = {
-        anim_type: 'offset',
-        easing: 'linear',
-        duration: oRest,
-        from: hiddenOffset,
-        to: hiddenOffset,
-        next: `@nomedesu_background.${showName}`,
-      };
-
-      if (i > 0) {
-        anims[initName] = {
-          anim_type: 'offset',
-          easing: 'linear',
-          duration: Number((i * safeOvDur).toFixed(3)),
-          from: hiddenOffset,
-          to: hiddenOffset,
-          next: `@nomedesu_background.${showName}`,
-        };
-      }
-
-      overlayControls.push({
-        [`overlay_frame_${i}@nomedesu_background.nomedesu_overlay_bg_path`]: {
-          $nomedesu_overlay_frame: `${i}`,
-          offset: i === 0 ? visibleOffset : hiddenOffset,
-          anims: [`@nomedesu_background.${i === 0 ? showName : initName}`],
+  let bgRootControls: Array<Record<string, unknown>> = [];
+  if (bgAnimated && bgFrameCount >= 2) {
+    const count = Math.max(2, Math.min(MAX_BG_PACK_FRAMES, Math.round(bgFrameCount)));
+    const stackControls: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < count; i++) {
+      const nextIdx = (i + 1) % count;
+      stackControls.push({
+        [`f_${pad3(i)}@nomedesu_background.nomedesu_animation_bg_path`]: {
+          $nomedesu_image_frame: `${i}`,
         },
       });
+      anims[`bg_frame_${pad3(i)}@nomedesu_background.nomedesu_animation_bg_anim`] = {
+        $nomedesu_animation_bg_offset: [0, i === 0 ? '0%' : `-${i * 100}%`],
+        next: `@nomedesu_background.bg_frame_${pad3(nextIdx)}`,
+      };
     }
+
+    bgRootControls = [
+      {
+        nomedesu_bg_stack: {
+          type: 'stack_panel',
+          orientation: 'vertical',
+          size: ['100%', '100%'],
+          anchor_from: 'top_left',
+          anchor_to: 'top_left',
+          offset: '@nomedesu_background.bg_frame_000',
+          controls: stackControls,
+        },
+      },
+    ];
+  }
+
+  let overlayRootControls: Array<Record<string, unknown>> = [];
+  if (overlayFrameCount === 1) {
+    overlayRootControls = [
+      {
+        'overlay_frame_0@nomedesu_background.nomedesu_overlay_bg_path': {
+          $nomedesu_overlay_frame: '0',
+        },
+      },
+    ];
+  } else if (overlayFrameCount >= 2) {
+    const oCount = Math.min(MAX_OVERLAY_PACK_FRAMES, Math.round(overlayFrameCount));
+    const ovStackControls: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < oCount; i++) {
+      const nextIdx = (i + 1) % oCount;
+      ovStackControls.push({
+        [`ov_${pad3(i)}@nomedesu_background.nomedesu_overlay_bg_path`]: {
+          $nomedesu_overlay_frame: `${i}`,
+        },
+      });
+      anims[`ov_frame_${pad3(i)}@nomedesu_background.nomedesu_overlay_bg_anim`] = {
+        $nomedesu_overlay_bg_offset: [0, i === 0 ? '0%' : `-${i * 100}%`],
+        next: `@nomedesu_background.ov_frame_${pad3(nextIdx)}`,
+      };
+    }
+
+    overlayRootControls = [
+      {
+        nomedesu_overlay_stack: {
+          type: 'stack_panel',
+          orientation: 'vertical',
+          size: ['100%', '100%'],
+          anchor_from: 'top_left',
+          anchor_to: 'top_left',
+          offset: '@nomedesu_background.ov_frame_000',
+          controls: ovStackControls,
+        },
+      },
+    ];
   }
 
   return {
@@ -413,12 +498,18 @@ function buildFrameChainJson(
     nomedesu_animation_background_frame: {
       type: 'panel',
       size: ['100%', '100%'],
-      controls,
+      anchor_from: 'top_left',
+      anchor_to: 'top_left',
+      clips_children: true,
+      controls: bgRootControls,
     },
     nomedesu_overlay_animation_frame: {
       type: 'panel',
       size: ['100%', '100%'],
-      controls: overlayControls,
+      anchor_from: 'top_left',
+      anchor_to: 'top_left',
+      clips_children: true,
+      controls: overlayRootControls,
     },
     'nomedesu_setting_static_background@nomedesu_common.nomedesu_setting_scr_background': {
       ignored: '(not $is_pregame)',
@@ -428,71 +519,806 @@ function buildFrameChainJson(
       '$nomedesu_scr_background_path|default': 'nomedesu_background/nomedesu_background_static',
     },
     'nomedesu_animation_bg_path@nomedesu_common.empty_image': {
+      size: ['100%', '100%'],
       texture: "('nomedesu_background/nomedesu_background_frame/' + $nomedesu_image_frame + '_frame')",
       fill: true,
     },
     'nomedesu_overlay_bg_path@nomedesu_common.empty_image': {
+      size: ['100%', '100%'],
       texture: "('nomedesu_background/nomedesu_overlay_frame/' + $nomedesu_overlay_frame + '_frame')",
       fill: overlayFill,
       keep_ratio: !overlayFill,
-      size: ['100%', '100%'],
     },
-    'nomedesu_animation_bg_anim@nomedesu_config.nomedesu_main_config': {
+    nomedesu_animation_bg_anim: {
       anim_type: 'offset',
       easing: 'linear',
-      duration: '$nomedesu_frame_duration',
+      duration: safeBgDur,
       from: '$nomedesu_animation_bg_offset',
       to: '$nomedesu_animation_bg_offset',
     },
+    nomedesu_overlay_bg_anim: {
+      anim_type: 'offset',
+      easing: 'linear',
+      duration: safeOvDur,
+      from: '$nomedesu_overlay_bg_offset',
+      to: '$nomedesu_overlay_bg_offset',
+    },
     ...anims,
   };
+}
+
+interface ButtonTextureSet {
+  primaryDefault: Buffer;
+  primaryHover: Buffer;
+  primaryPressed: Buffer;
+  secondaryDefault: Buffer;
+  secondaryHover: Buffer;
+  secondaryPressed: Buffer;
+  locked: Buffer;
+}
+
+function renderButtonTextureSet(accentHex: string, style: GuiButtonStyle): ButtonTextureSet {
+  const accent = hexToRgb(accentHex);
+  const brightAccent = mixRgb(accent, [255, 255, 255], 0.28);
+  const deepAccent = mixRgb(accent, [10, 14, 22], 0.35);
+  const darkTint = mixRgb([15, 20, 30], accent, 0.22);
+  const deepDarkTint = mixRgb([12, 16, 26], accent, 0.36);
+
+  const locked = createRoundedNineSlicePng({
+    fill: [20, 24, 32, 145],
+    border: [90, 100, 118, 120],
+    topSheenAlpha: 0.04,
+    bottomShadeAlpha: 0.14,
+  });
+
+  if (style === 'solid') {
+    // Solo Leveling inspired vivid accent primary + crisp dark-slate beveled secondary
+    return {
+      primaryDefault: createRoundedNineSlicePng({
+        fill: [accent[0], accent[1], accent[2], 242],
+        border: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+        topSheenAlpha: 0.22,
+        bottomShadeAlpha: 0.32,
+      }),
+      primaryHover: createRoundedNineSlicePng({
+        fill: [brightAccent[0], brightAccent[1], brightAccent[2], 250],
+        border: [255, 255, 255, 235],
+        topSheenAlpha: 0.28,
+        bottomShadeAlpha: 0.24,
+      }),
+      primaryPressed: createRoundedNineSlicePng({
+        fill: [deepAccent[0], deepAccent[1], deepAccent[2], 250],
+        border: [accent[0], accent[1], accent[2], 255],
+        topSheenAlpha: 0.06,
+        bottomShadeAlpha: 0.12,
+      }),
+      secondaryDefault: createRoundedNineSlicePng({
+        fill: [22, 27, 38, 228],
+        border: [220, 228, 244, 120],
+        topSheenAlpha: 0.12,
+        bottomShadeAlpha: 0.28,
+      }),
+      secondaryHover: createRoundedNineSlicePng({
+        fill: [darkTint[0], darkTint[1], darkTint[2], 242],
+        border: [accent[0], accent[1], accent[2], 250],
+        topSheenAlpha: 0.16,
+        bottomShadeAlpha: 0.22,
+        leftAccentBar: [accent[0], accent[1], accent[2], 240],
+      }),
+      secondaryPressed: createRoundedNineSlicePng({
+        fill: [deepDarkTint[0], deepDarkTint[1], deepDarkTint[2], 248],
+        border: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+        topSheenAlpha: 0.05,
+        bottomShadeAlpha: 0.12,
+        leftAccentBar: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+      }),
+      locked,
+    };
+  }
+
+  if (style === 'minimal') {
+    // Sleek minimal transparent hover bars (BetMC inspired) with accent left stripe
+    return {
+      primaryDefault: createRoundedNineSlicePng({
+        fill: [12, 16, 24, 168],
+        border: [accent[0], accent[1], accent[2], 195],
+        topSheenAlpha: 0.08,
+        bottomShadeAlpha: 0.12,
+        leftAccentBar: [accent[0], accent[1], accent[2], 255],
+        cornerCut: 0,
+      }),
+      primaryHover: createRoundedNineSlicePng({
+        fill: [darkTint[0], darkTint[1], darkTint[2], 222],
+        border: [brightAccent[0], brightAccent[1], brightAccent[2], 245],
+        topSheenAlpha: 0.12,
+        bottomShadeAlpha: 0.1,
+        leftAccentBar: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+        cornerCut: 0,
+      }),
+      primaryPressed: createRoundedNineSlicePng({
+        fill: [deepAccent[0], deepAccent[1], deepAccent[2], 238],
+        border: [accent[0], accent[1], accent[2], 255],
+        leftAccentBar: [255, 255, 255, 235],
+        cornerCut: 0,
+      }),
+      secondaryDefault: createRoundedNineSlicePng({
+        fill: [12, 16, 24, 118],
+        border: [255, 255, 255, 36],
+        cornerCut: 0,
+      }),
+      secondaryHover: createRoundedNineSlicePng({
+        fill: [darkTint[0], darkTint[1], darkTint[2], 208],
+        border: [accent[0], accent[1], accent[2], 220],
+        leftAccentBar: [accent[0], accent[1], accent[2], 240],
+        cornerCut: 0,
+      }),
+      secondaryPressed: createRoundedNineSlicePng({
+        fill: [deepDarkTint[0], deepDarkTint[1], deepDarkTint[2], 235],
+        border: [brightAccent[0], brightAccent[1], brightAccent[2], 245],
+        leftAccentBar: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+        cornerCut: 0,
+      }),
+      locked,
+    };
+  }
+
+  // Default: 'glass' — exact 1-to-1 match to PEADDED Live Preview (dark glass + crisp accent border)
+  return {
+    primaryDefault: createRoundedNineSlicePng({
+      fill: [15, 20, 30, 228],
+      border: [accent[0], accent[1], accent[2], 250],
+      topSheenAlpha: 0.12,
+      bottomShadeAlpha: 0.2,
+      leftAccentBar: [accent[0], accent[1], accent[2], 235],
+    }),
+    primaryHover: createRoundedNineSlicePng({
+      fill: [darkTint[0], darkTint[1], darkTint[2], 240],
+      border: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+      topSheenAlpha: 0.18,
+      bottomShadeAlpha: 0.16,
+      leftAccentBar: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+    }),
+    primaryPressed: createRoundedNineSlicePng({
+      fill: [deepAccent[0], deepAccent[1], deepAccent[2], 248],
+      border: [255, 255, 255, 220],
+      topSheenAlpha: 0.05,
+      bottomShadeAlpha: 0.1,
+      leftAccentBar: [255, 255, 255, 220],
+    }),
+    secondaryDefault: createRoundedNineSlicePng({
+      fill: [18, 22, 30, 198],
+      border: [255, 255, 255, 64],
+      topSheenAlpha: 0.07,
+      bottomShadeAlpha: 0.18,
+    }),
+    secondaryHover: createRoundedNineSlicePng({
+      fill: [darkTint[0], darkTint[1], darkTint[2], 228],
+      border: [accent[0], accent[1], accent[2], 245],
+      topSheenAlpha: 0.13,
+      bottomShadeAlpha: 0.16,
+      leftAccentBar: [accent[0], accent[1], accent[2], 220],
+    }),
+    secondaryPressed: createRoundedNineSlicePng({
+      fill: [deepDarkTint[0], deepDarkTint[1], deepDarkTint[2], 244],
+      border: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+      topSheenAlpha: 0.04,
+      bottomShadeAlpha: 0.1,
+      leftAccentBar: [brightAccent[0], brightAccent[1], brightAccent[2], 255],
+    }),
+    locked,
+  };
+}
+
+/**
+ * Generates nomedesu_ui/nomedesu_common/nomedesu_button.json modeled after Solo Leveling UI's button.json.
+ * Extends common.button directly with custom 9-slice textures, action icons, shadowed labels, and hover/press states.
+ */
+function buildCustomButtonJson(buttonFont: 'smooth' | 'default' | 'MinecraftTen', style: GuiButtonStyle): Record<string, unknown> {
+  const primaryDefaultIconColor = style === 'solid' ? [1.0, 1.0, 1.0] : '$button_icon_color';
+  return {
+    namespace: 'nomedesu_button',
+
+    nomedesu_button_state_panel: {
+      type: 'panel',
+      size: ['100%', '100%'],
+      controls: [
+        {
+          bg_image: {
+            type: 'image',
+            size: ['100%', '100%'],
+            texture: '$state_bg_texture',
+            layer: 1,
+          },
+        },
+        {
+          icon_image: {
+            type: 'image',
+            ignored: '(not $show_button_icon)',
+            anchor_from: 'left_middle',
+            anchor_to: 'left_middle',
+            offset: '$state_icon_offset',
+            size: [11, 11],
+            texture: '$button_icon_texture',
+            color: '$state_icon_color',
+            layer: 3,
+          },
+        },
+        {
+          button_label: {
+            type: 'label',
+            anchor_from: '$button_label_anchor',
+            anchor_to: '$button_label_anchor',
+            offset: '$state_label_offset',
+            size: '$button_label_size',
+            max_size: '$button_label_max_size',
+            text: '$button_text',
+            text_alignment: '$button_label_alignment',
+            color: '$state_text_color',
+            font_type: '$button_font_type',
+            backup_font_type: 'default',
+            shadow: true,
+            layer: 3,
+          },
+        },
+        {
+          chevron_image: {
+            type: 'image',
+            ignored: '(not $show_button_chevron)',
+            anchor_from: 'right_middle',
+            anchor_to: 'right_middle',
+            offset: '$state_chevron_offset',
+            size: [8, 8],
+            texture: 'nomedesu_res/nomedesu_icon/chevron',
+            color: '$state_chevron_color',
+            alpha: 0.72,
+            layer: 3,
+          },
+        },
+      ],
+    },
+
+    'nomedesu_custom_button@common.button': {
+      default_control: 'default',
+      hover_control: 'hover',
+      pressed_control: 'pressed',
+      locked_control: 'locked',
+      sound_name: 'random.click',
+      sound_volume: 1.0,
+      sound_pitch: 1.0,
+      '$pressed_button_name|default': '$play_button_target',
+      '$button_text|default': 'Button',
+      '$button_font_type|default': buttonFont,
+      '$show_button_icon|default': true,
+      '$show_button_chevron|default': true,
+      '$button_icon_texture|default': 'nomedesu_res/nomedesu_icon/play',
+      '$button_icon_color|default': '$nomedesu_icon_color',
+      '$button_default_icon_color|default': '$button_icon_color',
+      '$button_default_texture|default': 'nomedesu_res/nomedesu_button/secondary_default',
+      '$button_hover_texture|default': 'nomedesu_res/nomedesu_button/secondary_hover',
+      '$button_pressed_texture|default': 'nomedesu_res/nomedesu_button/secondary_pressed',
+      '$button_locked_texture|default': 'nomedesu_res/nomedesu_button/button_locked',
+      '$button_default_text_color|default': [0.96, 0.97, 0.99],
+      '$button_hover_text_color|default': [1.0, 1.0, 1.0],
+      '$button_pressed_text_color|default': [1.0, 1.0, 1.0],
+      '$button_locked_text_color|default': [0.62, 0.66, 0.72],
+      '$button_label_anchor|default': 'left_middle',
+      '$button_label_alignment|default': 'left',
+      '$button_label_size|default': ['100% - 36px', 'default'],
+      '$button_label_max_size|default': ['100% - 32px', '100% - 4px'],
+      '$button_label_offset|default': [24, 0],
+      '$button_label_pressed_offset|default': [24, 1],
+      button_mappings: [
+        {
+          from_button_id: 'button.menu_select',
+          to_button_id: '$pressed_button_name',
+          mapping_type: 'pressed',
+        },
+        {
+          from_button_id: 'button.menu_ok',
+          to_button_id: '$pressed_button_name',
+          mapping_type: 'focused',
+        },
+      ],
+      controls: [
+        {
+          'default@nomedesu_button.nomedesu_button_state_panel': {
+            layer: 1,
+            $state_bg_texture: '$button_default_texture',
+            $state_text_color: '$button_default_text_color',
+            $state_icon_color: '$button_default_icon_color',
+            $state_chevron_color: [0.82, 0.86, 0.94],
+            $state_icon_offset: [8, 0],
+            $state_label_offset: '$button_label_offset',
+            $state_chevron_offset: [-8, 0],
+          },
+        },
+        {
+          'hover@nomedesu_button.nomedesu_button_state_panel': {
+            layer: 4,
+            $state_bg_texture: '$button_hover_texture',
+            $state_text_color: '$button_hover_text_color',
+            $state_icon_color: [1.0, 1.0, 1.0],
+            $state_chevron_color: [1.0, 1.0, 1.0],
+            $state_icon_offset: [9, 0],
+            $state_label_offset: '$button_label_offset',
+            $state_chevron_offset: [-6, 0],
+          },
+        },
+        {
+          'pressed@nomedesu_button.nomedesu_button_state_panel': {
+            layer: 5,
+            $state_bg_texture: '$button_pressed_texture',
+            $state_text_color: '$button_pressed_text_color',
+            $state_icon_color: [1.0, 1.0, 1.0],
+            $state_chevron_color: [1.0, 1.0, 1.0],
+            $state_icon_offset: [8, 1],
+            $state_label_offset: '$button_label_pressed_offset',
+            $state_chevron_offset: [-8, 1],
+          },
+        },
+        {
+          'locked@nomedesu_button.nomedesu_button_state_panel': {
+            layer: 1,
+            $state_bg_texture: '$button_locked_texture',
+            $state_text_color: '$button_locked_text_color',
+            $state_icon_color: [0.55, 0.58, 0.64],
+            $state_chevron_color: [0.45, 0.48, 0.54],
+            $state_icon_offset: [8, 0],
+            $state_label_offset: '$button_label_offset',
+            $state_chevron_offset: [-8, 0],
+          },
+        },
+      ],
+    },
+
+    'nomedesu_primary_button@nomedesu_button.nomedesu_custom_button': {
+      $button_default_texture: 'nomedesu_res/nomedesu_button/primary_default',
+      $button_hover_texture: 'nomedesu_res/nomedesu_button/primary_hover',
+      $button_pressed_texture: 'nomedesu_res/nomedesu_button/primary_pressed',
+      $button_default_icon_color: primaryDefaultIconColor,
+      $button_default_text_color: [1.0, 1.0, 1.0],
+    },
+
+    'nomedesu_secondary_button@nomedesu_button.nomedesu_custom_button': {
+      $button_default_texture: 'nomedesu_res/nomedesu_button/secondary_default',
+      $button_hover_texture: 'nomedesu_res/nomedesu_button/secondary_hover',
+      $button_pressed_texture: 'nomedesu_res/nomedesu_button/secondary_pressed',
+    },
+  };
+}
+
+/**
+ * Generates ui/_global_variables.json (like Solo Leveling UI) so all vanilla screens
+ * (Play, Settings, Inventory, Chest, Chat, Dialogs) share crisp white text and accent highlights.
+ */
+function buildGlobalVariablesJson(accentHex: string): Record<string, unknown> {
+  const [r, g, b] = rgbFloat(accentHex);
+  const accent = [r, g, b];
+  const white = [1.0, 1.0, 1.0];
+  const softLight = [0.88, 0.91, 0.96];
+  const mutedLight = [0.68, 0.72, 0.78];
+
+  return {
+    $generic_button_text_color: white,
+
+    $light_button_default_text_color: white,
+    $light_button_hover_text_color: white,
+    $light_button_pressed_text_color: white,
+    $light_button_locked_text_color: mutedLight,
+
+    $light_toggle_default_text_color: white,
+    $light_toggle_hover_text_color: white,
+    $light_toggle_checked_default_text_color: white,
+    $light_toggle_checked_hover_text_color: white,
+
+    $dark_button_default_text_color: white,
+    $dark_button_hover_text_color: white,
+    $dark_button_pressed_text_color: white,
+    $dark_button_locked_text_color: mutedLight,
+
+    $dark_toggle_default_text_color: white,
+    $dark_toggle_hover_text_color: white,
+    $dark_toggle_checked_default_text_color: white,
+    $dark_toggle_checked_hover_text_color: white,
+
+    $light_button_secondary_default_text_color: softLight,
+    $light_button_secondary_hover_text_color: white,
+    $light_button_secondary_pressed_text_color: white,
+    $light_button_secondary_locked_text_color: mutedLight,
+
+    $dark_button_secondary_default_text_color: [0.9, 0.92, 0.96, 1.0],
+    $dark_button_secondary_hover_text_color: white,
+    $dark_button_secondary_pressed_text_color: white,
+    $dark_button_secondary_locked_text_color: mutedLight,
+
+    $title_text_color: white,
+    $pocket_title_text_color: white,
+    $main_header_text_color: white,
+    $sub_header_text_color: softLight,
+    $body_text_color: white,
+    $dark_body_text_color: softLight,
+    $option_description_text_color: mutedLight,
+
+    $tab_unchecked_text_color: softLight,
+    $tab_unchecked_hover_text_color: white,
+    $tab_unchecked_locked_text_color: mutedLight,
+    $tab_unchecked_locked_hover_text_color: mutedLight,
+    $tab_checked_text_color: white,
+    $tab_checked_hover_text_color: white,
+    $tab_checked_locked_text_color: softLight,
+    $tab_checked_locked_hover_text_color: softLight,
+
+    $tab_secondary_unchecked_text_color: softLight,
+    $tab_secondary_unchecked_hover_text_color: white,
+    $tab_secondary_checked_text_color: white,
+    $tab_secondary_checked_hover_text_color: white,
+
+    $light_glyph_default_color: softLight,
+    $light_glyph_hover_color: white,
+    $light_glyph_pressed_color: white,
+    $light_glyph_locked_color: mutedLight,
+    $dark_glyph_default_color: white,
+    $dark_glyph_hover_color: white,
+    $dark_glyph_pressed_color: white,
+    $dark_glyph_locked_color: mutedLight,
+
+    $light_border_default_color: [0.22, 0.26, 0.34],
+    $light_border_hover_color: accent,
+    $light_border_pressed_color: accent,
+    $light_border_locked_color: [0.16, 0.19, 0.25],
+
+    $light_border_toggle_default_color: [0.22, 0.26, 0.34],
+    $light_border_toggle_hover_color: accent,
+
+    $dark_border_default_color: [0.18, 0.22, 0.3],
+    $dark_border_hover_color: accent,
+    $dark_border_pressed_color: accent,
+    $dark_border_locked_color: [0.14, 0.17, 0.22],
+
+    $dark_border_toggle_default_color: [0.18, 0.22, 0.3],
+    $dark_border_toggle_hover_color: accent,
+
+    $slider_default_border_color: [0.16, 0.2, 0.28],
+    $slider_hover_border_color: accent,
+    $boss_health_bar_color: accent,
+    $sidebar_selected_bar_color: accent,
+
+    $chat_text_color: white,
+    $death_text_color: white,
+    $loading_text_color: white,
+    $text_box_text_color: white,
+    $text_box_locked_text_color: mutedLight,
+    $place_holder_text_color: mutedLight,
+    $tool_tip_text: white,
+    $item_stack_count_color: white,
+    $selected_item_stack_count_color: white,
+    $achievement_text_color: white,
+    $xbl_signin_text_color: white,
+    $toast_text_color: white,
+    $hud_gamertag_color: white,
+  };
+}
+
+function buildPaperDollCardControls(
+  labelText: string,
+  useLivePlayerName: boolean,
+  bodyFont: 'smooth' | 'default' | 'MinecraftTen',
+  accentColorVal: unknown,
+): Array<Record<string, unknown>> {
+  return [
+    {
+      'card_bg@nomedesu_common.empty_image': {
+        size: ['100%', '100%'],
+        texture: 'nomedesu_res/nomedesu_button/panel_accent_card',
+        layer: 1,
+      },
+    },
+    {
+      viewer_panel: {
+        type: 'input_panel',
+        anchor_from: 'top_middle',
+        anchor_to: 'top_middle',
+        offset: [0, 4],
+        size: ['100% - 8px', '100% - 24px'],
+        gesture_tracking_button: 'button.turn_doll',
+        tts_ignore_count: true,
+        layer: 2,
+        button_mappings: [
+          {
+            from_button_id: 'button.menu_select',
+            to_button_id: 'button.turn_doll',
+            mapping_type: 'pressed',
+            button_up_right_of_first_refusal: true,
+          },
+        ],
+        controls: [
+          {
+            paper_doll_renderer: {
+              type: 'custom',
+              renderer: 'paper_doll_renderer',
+              camera_tilt_degrees: -8,
+              starting_rotation: 24,
+              rotation: 'gesture_x',
+              anchor_from: 'center',
+              anchor_to: 'center',
+              size: ['100%', '100%'],
+              layer: 3,
+              bindings: [
+                {
+                  binding_type: 'view',
+                  source_control_name: 'viewer_panel',
+                  source_property_name: '#gesture_delta_source',
+                  target_property_name: '#gesture_delta_source',
+                },
+                {
+                  binding_type: 'view',
+                  source_control_name: 'viewer_panel',
+                  source_property_name: '#gesture_mouse_delta_x',
+                  target_property_name: '#gesture_mouse_delta_x',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    {
+      name_strip: {
+        type: 'panel',
+        anchor_from: 'bottom_middle',
+        anchor_to: 'bottom_middle',
+        offset: [0, -4],
+        size: ['100% - 8px', 16],
+        layer: 4,
+        controls: [
+          {
+            player_name_label: {
+              type: 'label',
+              anchor_from: 'center',
+              anchor_to: 'center',
+              size: ['100% - 4px', 'default'],
+              max_size: ['100% - 4px', 14],
+              text_alignment: 'center',
+              text: useLivePlayerName ? '#playername' : labelText,
+              font_type: bodyFont,
+              backup_font_type: 'default',
+              color: accentColorVal,
+              shadow: true,
+              ...(useLivePlayerName
+                ? {
+                    localize: false,
+                    bindings: [
+                      {
+                        binding_name: '#playername',
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function buildPausePlayersPanelControls(
+  headerText: string,
+  useLiveHeader: boolean,
+  bodyFont: 'smooth' | 'default' | 'MinecraftTen',
+  accentColorVal: unknown,
+): Array<Record<string, unknown>> {
+  return [
+    {
+      'card_bg@nomedesu_common.empty_image': {
+        size: ['100%', '100%'],
+        texture: 'nomedesu_res/nomedesu_button/panel_card',
+        layer: 1,
+      },
+    },
+    {
+      players_header: {
+        type: 'label',
+        anchor_from: 'top_left',
+        anchor_to: 'top_left',
+        offset: [8, 6],
+        size: ['100% - 16px', 14],
+        text: useLiveHeader ? '#players_list_title' : headerText,
+        font_type: bodyFont,
+        backup_font_type: 'default',
+        color: accentColorVal,
+        shadow: true,
+        layer: 3,
+        ...(useLiveHeader
+          ? {
+              bindings: [
+                {
+                  binding_name: '#players_list_title',
+                  binding_type: 'global',
+                },
+              ],
+            }
+          : {}),
+      },
+    },
+    {
+      players_grid_wrapper: {
+        type: 'panel',
+        anchor_from: 'top_left',
+        anchor_to: 'top_left',
+        offset: [6, 22],
+        size: ['100% - 12px', '100% - 50px'],
+        clips_children: true,
+        layer: 3,
+        controls: [
+          {
+            players_grid: {
+              type: 'grid',
+              size: ['100%', 'default'],
+              anchor_from: 'top_left',
+              anchor_to: 'top_left',
+              grid_item_template: 'nomedesu_pause.nomedesu_player_row',
+              grid_dimension_binding: '#players_grid_dimension',
+              collection_name: 'players_collection',
+              bindings: [
+                {
+                  binding_name: '#players_grid_dimension',
+                  binding_condition: 'always',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    {
+      'invite_btn@nomedesu_button.nomedesu_secondary_button': {
+        anchor_from: 'bottom_middle',
+        anchor_to: 'bottom_middle',
+        offset: [0, -6],
+        size: ['100% - 12px', 20],
+        layer: 4,
+        $button_text: 'pauseScreen.invite',
+        $pressed_button_name: 'button.menu_invite_players',
+        $button_icon_texture: 'nomedesu_res/nomedesu_icon/invite',
+        $show_button_chevron: false,
+        bindings: [
+          {
+            binding_name: '#invite_button_visible',
+            binding_name_override: '#visible',
+            binding_type: 'global',
+          },
+          {
+            binding_name: '#invite_button_enabled',
+            binding_name_override: '#enabled',
+          },
+        ],
+      },
+    },
+  ];
 }
 
 function buildWidgetControlJson(
   screenMeta: GuiScreenMeta,
   widget: GuiWidgetLayout,
   config: GuiConfig,
+  customButtonColorPrefixes: Map<string, string>,
 ): Record<string, unknown> {
+  const widgetAccentHex = widget.color || config.accentHex;
   const colorVal = widget.color ? rgbFloat(widget.color) : '$nomedesu_icon_color';
+  const bodyFont = resolveBedrockFont(config.fontType, 'body');
+  const buttonFont = resolveBedrockFont(config.fontType, 'button');
+  const style: GuiButtonStyle = config.buttonStyle || 'glass';
+
   const baseFrame: Record<string, unknown> = {
     anchor_from: 'top_left',
     anchor_to: 'top_left',
     offset: [pct(widget.x), pct(widget.y)],
     size: [pct(widget.w), pct(widget.h)],
-    alpha: Number(clamp01(widget.opacity).toFixed(2)),
+    layer: 10,
     ...(widget.visible ? {} : { ignored: true }),
   };
 
   if (widget.kind === 'button_group' && widget.buttons && widget.buttons.length > 0) {
+    const count = widget.buttons.length;
+    // Exact proportional height + spacing inside a standard panel (avoids Bedrock stack_panel multi-"fill" collapse bug!)
+    const gapPct = count <= 1 ? 0 : Math.min(8, Number((22 / count).toFixed(1)));
+    const btnHeightPct = Number(((100 - gapPct * (count - 1)) / count).toFixed(2));
+    const showChevron = widget.w >= 20;
+    const customPrefix = widget.color ? customButtonColorPrefixes.get(normalizeHexTag(widget.color)) : undefined;
+
     const buttonControls: Array<Record<string, unknown>> = widget.buttons.map((btn, idx) => {
+      const yOffPct = Number((idx * (btnHeightPct + gapPct)).toFixed(2));
       const actionMeta = getButtonActionMeta(btn.action);
-      if (actionMeta.bedrockButtonName) {
+      const bedrockBtnName = resolveBedrockButtonName(btn.action, screenMeta.id);
+      const iconPath = resolveActionIconPath(actionMeta.icon);
+      const hasIcon = Boolean(iconPath);
+      const isPrimary = idx === 0;
+      const btnText = btn.label?.trim() || `Button ${idx + 1}`;
+      const resolvedBtnFont = resolveBedrockFont(config.fontType, 'button', btnText);
+
+      const layoutProps: Record<string, unknown> = {
+        anchor_from: 'top_left',
+        anchor_to: 'top_left',
+        offset: [0, pct(yOffPct)],
+        size: ['100%', pct(btnHeightPct)],
+      };
+
+      if (bedrockBtnName) {
+        const template = isPrimary
+          ? 'nomedesu_button.nomedesu_primary_button'
+          : 'nomedesu_button.nomedesu_secondary_button';
+        const customTexOverrides: Record<string, unknown> = customPrefix
+          ? isPrimary
+            ? {
+                $button_default_texture: `${customPrefix}_primary_default`,
+                $button_hover_texture: `${customPrefix}_primary_hover`,
+                $button_pressed_texture: `${customPrefix}_primary_pressed`,
+                ...(style === 'solid' ? { $button_default_icon_color: [1.0, 1.0, 1.0] } : { $button_default_icon_color: colorVal }),
+              }
+            : {
+                $button_default_texture: `${customPrefix}_secondary_default`,
+                $button_hover_texture: `${customPrefix}_secondary_hover`,
+                $button_pressed_texture: `${customPrefix}_secondary_pressed`,
+              }
+          : {};
+
         return {
-          [`btn_${idx}@nomedesu_common.nomedesu_action_button`]: {
-            size: ['100%', 'fill'],
-            $button_text: btn.label || `Button ${idx + 1}`,
-            $pressed_button_name: actionMeta.bedrockButtonName,
+          [`btn_${idx}@${template}`]: {
+            ...layoutProps,
+            $button_text: btnText,
+            $pressed_button_name: bedrockBtnName,
+            $button_font_type: resolvedBtnFont,
+            $show_button_icon: hasIcon,
+            ...(hasIcon ? { $button_icon_texture: iconPath } : {}),
+            $button_icon_color: colorVal,
+            $show_button_chevron: showChevron,
+            ...(!hasIcon
+              ? {
+                  $button_label_anchor: 'center',
+                  $button_label_alignment: 'center',
+                  $button_label_offset: [0, 0],
+                  $button_label_pressed_offset: [0, 1],
+                  $button_label_size: ['100% - 16px', 'default'],
+                }
+              : !showChevron
+                ? {
+                    $button_label_size: ['100% - 28px', 'default'],
+                  }
+                : {}),
+            ...customTexOverrides,
           },
         };
       }
+
+      // Display-only styled button item (action === 'none')
       return {
         [`btn_${idx}@nomedesu_common.empty_panel`]: {
-          size: ['100%', 'fill'],
+          ...layoutProps,
           controls: [
             {
               'btn_bg@nomedesu_common.empty_image': {
                 size: ['100%', '100%'],
-                texture: 'nomedesu_res/nomedesu_button/nomedesu_gray',
-                alpha: 0.82,
+                texture: isPrimary
+                  ? customPrefix
+                    ? `${customPrefix}_primary_default`
+                    : 'nomedesu_res/nomedesu_button/primary_default'
+                  : customPrefix
+                    ? `${customPrefix}_secondary_default`
+                    : 'nomedesu_res/nomedesu_button/secondary_default',
+                layer: 1,
               },
             },
             {
               'btn_label@nomedesu_common.empty_label': {
-                text: btn.label || `Item ${idx + 1}`,
-                font_type: '$nomedesu_button_text_font_type',
-                color: colorVal,
+                text: btnText,
+                font_type: buttonFont,
+                backup_font_type: 'default',
+                color: [1.0, 1.0, 1.0],
+                shadow: true,
                 anchor_from: 'center',
                 anchor_to: 'center',
+                layer: 3,
               },
             },
           ],
@@ -503,49 +1329,118 @@ function buildWidgetControlJson(
     return {
       [`${widget.id}@nomedesu_common.empty_panel`]: {
         ...baseFrame,
-        ...(screenMeta.id === 'start_screen' && widget.id === 'main_buttons'
-          ? {
-              anims: [
-                '@nomedesu_anim.nomedesu_start_in_anim_push',
-                '@nomedesu_anim.nomedesu_start_in_anim_pop',
-                '@nomedesu_anim.nomedesu_start_out_anim_push',
-              ],
-            }
-          : {}),
-        controls: [
-          {
-            button_stack: {
-              type: 'stack_panel',
-              orientation: 'vertical',
-              size: ['100%', '100%'],
-              controls: buttonControls,
-            },
-          },
-        ],
+        controls: buttonControls,
       },
     };
   }
 
   if (widget.kind === 'title') {
-    const titleText =
-      screenMeta.id === 'start_screen' && (!widget.text || widget.text === 'NomeDesu UI')
-        ? config.packName.trim() || 'NomeDesu UI'
-        : widget.text || widget.label;
+    const rawText = widget.text || widget.label;
+    const isStartDefaultTitle =
+      screenMeta.id === 'start_screen' && (!widget.text || widget.text === 'NomeDesu UI');
+    const titleText = isStartDefaultTitle
+      ? config.packName.trim() || 'NomeDesu UI'
+      : rawText;
+    const titleFont = resolveBedrockFont(config.fontType, 'title', titleText);
+    const isCentered = screenMeta.id === 'death_screen' || screenMeta.id === 'progress_screen';
+    const isDefaultLoadingTitle =
+      screenMeta.id === 'progress_screen' &&
+      (rawText === 'กำลังโหลดโลก...' || rawText === 'Loading World...');
+
     return {
       [`${widget.id}@nomedesu_common.empty_panel`]: {
         ...baseFrame,
         controls: [
           {
-            'label@nomedesu_common.empty_label': {
-              text: titleText,
-              font_type: '$nomedesu_start_label_font_type',
-              font_scale_factor: 1.35,
+            'title_label@nomedesu_common.empty_label': {
+              text: isDefaultLoadingTitle ? '#title_text' : titleText,
+              font_type: titleFont,
+              backup_font_type: 'default',
+              font_scale_factor: screenMeta.id === 'death_screen' ? 2.0 : 1.55,
               color: colorVal,
-              anchor_from: 'left_middle',
-              anchor_to: 'left_middle',
+              shadow: true,
+              text_alignment: isCentered ? 'center' : 'left',
+              anchor_from: isCentered ? 'center' : 'left_middle',
+              anchor_to: isCentered ? 'center' : 'left_middle',
+              offset: [0, screenMeta.id === 'start_screen' ? -5 : -4],
+              size: ['100%', 'default'],
+              layer: 3,
+              ...(isDefaultLoadingTitle
+                ? {
+                    bindings: [{ binding_name: '#title_text' }],
+                  }
+                : {}),
             },
           },
+          ...(screenMeta.id === 'start_screen'
+            ? [
+                {
+                  'subtitle_label@nomedesu_common.empty_label': {
+                    text: `v${config.version.join('.')} · ${config.author.trim() || 'NomeDesu UI'}`,
+                    font_type: bodyFont,
+                    backup_font_type: 'default',
+                    font_scale_factor: 0.85,
+                    color: [0.84, 0.88, 0.94],
+                    shadow: true,
+                    anchor_from: 'left_middle',
+                    anchor_to: 'left_middle',
+                    offset: [0, 11],
+                    layer: 3,
+                  },
+                },
+              ]
+            : []),
+          ...(screenMeta.id === 'death_screen'
+            ? [
+                {
+                  'score_label@nomedesu_common.empty_label': {
+                    text: '#death_score',
+                    font_type: bodyFont,
+                    backup_font_type: 'default',
+                    font_scale_factor: 1.0,
+                    color: [0.95, 0.96, 0.98],
+                    shadow: true,
+                    anchor_from: 'center',
+                    anchor_to: 'center',
+                    offset: [0, 16],
+                    layer: 3,
+                    bindings: [{ binding_name: '#death_score' }],
+                  },
+                },
+              ]
+            : []),
+          ...(screenMeta.id === 'progress_screen'
+            ? [
+                {
+                  'progress_sub_label@nomedesu_common.empty_label': {
+                    text: '#progress_text',
+                    font_type: bodyFont,
+                    backup_font_type: 'default',
+                    font_scale_factor: 0.9,
+                    color: [0.85, 0.89, 0.95],
+                    shadow: true,
+                    anchor_from: 'center',
+                    anchor_to: 'center',
+                    offset: [0, 14],
+                    layer: 3,
+                    bindings: [{ binding_name: '#progress_text' }],
+                  },
+                },
+              ]
+            : []),
         ],
+      },
+    };
+  }
+
+  if (widget.kind === 'avatar') {
+    const rawText = (widget.text || '').trim();
+    const useLiveName =
+      !rawText || rawText === 'Steve' || rawText === 'สตีฟ (ผู้เล่น)' || rawText === 'Skin' || rawText === 'สกิน';
+    return {
+      [`${widget.id}@nomedesu_common.empty_panel`]: {
+        ...baseFrame,
+        controls: buildPaperDollCardControls(rawText || 'Player', useLiveName, bodyFont, colorVal),
       },
     };
   }
@@ -556,24 +1451,100 @@ function buildWidgetControlJson(
         ...baseFrame,
         controls: [
           {
-            'bar_bg@nomedesu_common.empty_image': {
-              size: ['100%', '100%'],
-              texture: 'nomedesu_res/nomedesu_button/nomedesu_gray',
-            },
-          },
-          {
-            'bar_fill@nomedesu_common.empty_image': {
-              size: ['100%', '100%'],
-              anchor_from: 'left_middle',
-              anchor_to: 'left_middle',
-              texture: 'nomedesu_res/nomedesu_button/nomedesu_accent',
-              anims: ['@nomedesu_anim.nomedesu_loading_bar_anim_size_0'],
+            bar_container: {
+              type: 'panel',
+              anchor_from: 'center',
+              anchor_to: 'center',
+              size: ['100%', 12],
+              clips_children: true,
+              controls: [
+                {
+                  'bar_bg@nomedesu_common.empty_image': {
+                    size: ['100%', '100%'],
+                    texture: 'nomedesu_res/nomedesu_button/progress_track',
+                    layer: 1,
+                  },
+                },
+                {
+                  'bar_fill@nomedesu_common.empty_image': {
+                    size: ['35%', '100% - 2px'],
+                    anchor_from: 'left_middle',
+                    anchor_to: 'left_middle',
+                    texture: 'nomedesu_res/nomedesu_button/progress_fill',
+                    layer: 2,
+                    anims: [
+                      '@nomedesu_anim.nomedesu_loading_bar_anim_size_0',
+                      '@nomedesu_anim.nomedesu_loading_bar_anim_offset_0',
+                    ],
+                  },
+                },
+              ],
             },
           },
         ],
       },
     };
   }
+
+  // Pause screen real players list panel
+  if (screenMeta.id === 'pause_screen' && widget.id === 'players_list') {
+    const rawText = (widget.text || '').trim();
+    const useLiveTitle =
+      !rawText || rawText.startsWith('ผู้เล่นออนไลน์') || rawText.startsWith('Online Players');
+    return {
+      [`${widget.id}@nomedesu_common.empty_panel`]: {
+        ...baseFrame,
+        controls: buildPausePlayersPanelControls(rawText || 'Players', useLiveTitle, bodyFont, colorVal),
+      },
+    };
+  }
+
+  // Styled badge / coords / panel card
+  const rawLabel = (widget.text || widget.label || '').split('|')[0].trim();
+  const isVersionDefault =
+    screenMeta.id === 'start_screen' &&
+    widget.id === 'version_badge' &&
+    (!rawLabel || rawLabel === 'v1.21 Bedrock');
+  const isPauseWorldDefault =
+    screenMeta.id === 'pause_screen' &&
+    widget.id === 'world_badge' &&
+    (!rawLabel || rawLabel.startsWith('หยุดเกมชั่วคราว') || rawLabel.startsWith('Game Paused'));
+  const isProgressTipDefault =
+    screenMeta.id === 'progress_screen' &&
+    widget.id === 'tip_box' &&
+    (!rawLabel ||
+      rawLabel.startsWith('ทิป: ลากปรับตำแหน่ง') ||
+      rawLabel.startsWith('Tip: Drag elements'));
+
+  const isCoordsKind = widget.kind === 'coords';
+  const cardAlpha = Number(clamp01(widget.opacity).toFixed(2));
+  const useAccentCard = Boolean(widget.color) || widget.kind === 'badge';
+
+  const labelBindings = isVersionDefault
+    ? [
+        { binding_name: '#version' },
+        {
+          binding_type: 'view',
+          source_property_name: "('v' + #version + ' Bedrock')",
+          target_property_name: '#text',
+        },
+      ]
+    : isPauseWorldDefault
+      ? [
+          {
+            binding_name: '#players_list_title',
+            binding_name_override: '#text',
+            binding_type: 'global',
+          },
+        ]
+      : isProgressTipDefault
+        ? [
+            {
+              binding_name: '#progress_loading_tip',
+              binding_name_override: '#text',
+            },
+          ]
+        : undefined;
 
   return {
     [`${widget.id}@nomedesu_common.empty_panel`]: {
@@ -582,64 +1553,161 @@ function buildWidgetControlJson(
         {
           'panel_bg@nomedesu_common.empty_image': {
             size: ['100%', '100%'],
-            texture: 'nomedesu_res/nomedesu_button/nomedesu_gray',
-            alpha: Number((clamp01(widget.opacity) * 0.85).toFixed(2)),
+            texture: useAccentCard
+              ? 'nomedesu_res/nomedesu_button/panel_accent_card'
+              : 'nomedesu_res/nomedesu_button/panel_card',
+            alpha: cardAlpha,
+            layer: 1,
           },
         },
-        ...(widget.text
+        ...(isCoordsKind
           ? [
               {
-                'panel_label@nomedesu_common.empty_label': {
-                  text: widget.text.split('|')[0],
-                  font_type: '$nomedesu_label_font_type',
-                  color: colorVal,
-                  anchor_from: 'top_left',
-                  anchor_to: 'top_left',
-                  offset: [8, 6],
+                'coords_icon@nomedesu_common.empty_image': {
+                  anchor_from: 'left_middle',
+                  anchor_to: 'left_middle',
+                  offset: [7, 0],
+                  size: [10, 10],
+                  texture: 'nomedesu_res/nomedesu_icon/compass',
+                  color: rgbFloat(widgetAccentHex),
+                  layer: 3,
                 },
               },
             ]
           : []),
+        {
+          'panel_label@nomedesu_common.empty_label': {
+            text: labelBindings ? '#text' : rawLabel,
+            font_type: bodyFont,
+            backup_font_type: 'default',
+            font_scale_factor: 0.9,
+            color: [0.94, 0.96, 0.99],
+            shadow: true,
+            anchor_from: isCoordsKind ? 'left_middle' : 'center',
+            anchor_to: isCoordsKind ? 'left_middle' : 'center',
+            text_alignment: isCoordsKind ? 'left' : 'center',
+            offset: isCoordsKind ? [21, 0] : [0, 0],
+            size: isCoordsKind ? ['100% - 26px', 'default'] : ['100% - 14px', 'default'],
+            max_size: isCoordsKind ? ['100% - 26px', '100% - 4px'] : ['100% - 14px', '100% - 4px'],
+            layer: 3,
+            ...(labelBindings
+              ? {
+                  localize: false,
+                  bindings: labelBindings,
+                }
+              : {}),
+          },
+        },
       ],
     },
   };
 }
 
-function buildScreenFilesForMeta(
+function buildCustomScreenFiles(
   meta: GuiScreenMeta,
   layout: GuiScreenLayout,
   config: GuiConfig,
+  customButtonColorPrefixes: Map<string, string>,
 ): { nomedesuJson: Record<string, unknown>; bedrockJson: Record<string, unknown> } {
   const widgetControls = Object.values(layout.widgets).map((w) =>
-    buildWidgetControlJson(meta, w, config),
+    buildWidgetControlJson(meta, w, config, customButtonColorPrefixes),
   );
-
+  const bodyFont = resolveBedrockFont(config.fontType, 'body');
   const rootControlName = `nomedesu_${meta.id}_root`;
+
+  // Extra functional cancel button on progress screen (mirrors Solo Leveling UI)
+  const extraControls: Array<Record<string, unknown>> =
+    meta.id === 'progress_screen'
+      ? [
+          {
+            'nomedesu_cancel_btn@nomedesu_button.nomedesu_secondary_button': {
+              anchor_from: 'bottom_middle',
+              anchor_to: 'bottom_middle',
+              offset: [0, -18],
+              size: [140, 24],
+              layer: 12,
+              $button_text: 'gui.cancel',
+              $pressed_button_name: 'button.menu_exit',
+              $button_icon_texture: 'nomedesu_res/nomedesu_icon/back',
+              $show_button_chevron: false,
+              bindings: [
+                {
+                  binding_name: '#cancel_visible',
+                  binding_name_override: '#visible',
+                },
+              ],
+            },
+          },
+        ]
+      : [];
+
   const nomedesuJson: Record<string, unknown> = {
     namespace: meta.nomedesuNamespace,
+    ...(meta.id === 'pause_screen'
+      ? {
+          nomedesu_player_row: {
+            type: 'panel',
+            size: ['100%', 18],
+            controls: [
+              {
+                'row_bg@nomedesu_common.empty_image': {
+                  size: ['100%', '100% - 2px'],
+                  texture: 'nomedesu_res/nomedesu_button/secondary_default',
+                  alpha: 0.72,
+                  layer: 1,
+                },
+              },
+              {
+                'row_gamertag@nomedesu_common.empty_label': {
+                  anchor_from: 'left_middle',
+                  anchor_to: 'left_middle',
+                  offset: [6, 0],
+                  size: ['100% - 12px', 12],
+                  text: '#gamertag',
+                  font_type: bodyFont,
+                  backup_font_type: 'default',
+                  font_scale_factor: 0.85,
+                  color: [0.95, 0.97, 1.0],
+                  shadow: true,
+                  localize: false,
+                  layer: 2,
+                  bindings: [
+                    {
+                      binding_name: '#gamertag',
+                      binding_type: 'collection',
+                      binding_collection_name: 'players_collection',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        }
+      : {}),
     [`${rootControlName}@nomedesu_common.custom_empty_panel`]: {
       size: ['100%', '100%'],
+      layer: 10,
+      ...(meta.id === 'start_screen' ? { '$play_button_target|default': 'button.menu_play' } : {}),
       controls: [
         ...(layout.bgAlpha > 0.01
           ? [
               {
                 'screen_dim_overlay@nomedesu_common.empty_image': {
                   size: ['100%', '100%'],
-                  texture: 'nomedesu_res/nomedesu_button/nomedesu_gray',
+                  texture: 'textures/ui/Black',
                   alpha: Number(clamp01(layout.bgAlpha).toFixed(2)),
-                  layer: -1,
+                  layer: 0,
                 },
               },
             ]
           : []),
         ...widgetControls,
+        ...extraControls,
       ],
     },
   };
 
-  const bgContent = layout.useAnimeBg
-    ? 'nomedesu_background.nomedesu_static_background'
-    : 'nomedesu_background.nomedesu_setting_static_background';
+  const bgContent = 'nomedesu_background.nomedesu_static_background';
   const rootRef = `${meta.nomedesuNamespace}.${rootControlName}`;
 
   let bedrockJson: Record<string, unknown>;
@@ -647,165 +1715,224 @@ function buildScreenFilesForMeta(
     case 'start_screen':
       bedrockJson = {
         namespace: 'start',
-        'start_screen@common.base_screen': {
+        start_screen: {
           $screen_content: rootRef,
-          $screen_bg_content: bgContent,
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+          $screen_animations: FADE_SCREEN_ANIMATIONS,
         },
       };
       break;
-    case 'play_screen':
-      bedrockJson = {
-        namespace: 'play',
-        'play_screen@common.base_screen': {
-          $screen_bg_content: bgContent,
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_play_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
-        },
-      };
-      break;
-    case 'settings_screen':
-      bedrockJson = {
-        namespace: 'settings',
-        'settings_screen_base@common.base_screen': {
-          $screen_bg_content: bgContent,
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_settings_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
-        },
-      };
-      break;
-    case 'hud_screen': {
-      const hotbar = layout.widgets.hotbar;
-      const coords = layout.widgets.coords_box;
-      bedrockJson = {
-        namespace: 'hud',
-        root_panel: {
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_hud_layout@${rootRef}`]: { layer: 1 } },
-            },
-          ],
-        },
-        ...(hotbar
-          ? {
-              centered_gui_elements_at_bottom_middle: {
-                offset: [pct(hotbar.x - 24), pct(hotbar.y - 81)],
-                ...(hotbar.visible ? {} : { ignored: true }),
-              },
-            }
-          : {}),
-        ...(coords
-          ? {
-              player_position: {
-                offset: [pct(coords.x), pct(coords.y)],
-                ...(coords.visible ? {} : { ignored: true }),
-              },
-            }
-          : {}),
-      };
-      break;
-    }
+
     case 'pause_screen':
       bedrockJson = {
         namespace: 'pause',
-        'pause_screen@common.base_screen': {
+        pause_screen: {
+          variables: [
+            {
+              requires: '$ignore_edu_pause',
+              $screen_content: rootRef,
+            },
+            {
+              requires: '(not $ignore_edu_pause)',
+              $screen_content: 'edu_pause.pause_screen_content',
+            },
+          ],
+          cache_screen: true,
           ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_pause_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
+          $screen_animations: FADE_SCREEN_ANIMATIONS,
         },
       };
       break;
-    case 'inventory_screen':
-      bedrockJson = {
-        namespace: 'crafting',
-        'inventory_screen@common.inventory_screen_common': {
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_inventory_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
-        },
-      };
-      break;
-    case 'chest_screen':
-      bedrockJson = {
-        namespace: 'chest',
-        'small_chest_screen@common.inventory_screen_common': {
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_chest_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
-        },
-      };
-      break;
-    case 'chat_screen':
-      bedrockJson = {
-        namespace: 'chat',
-        'chat_screen@common.base_screen': {
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_chat_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
-        },
-      };
-      break;
+
     case 'death_screen':
       bedrockJson = {
         namespace: 'death',
-        'death_screen@common.base_screen': {
+        death_screen: {
+          $screen_content: rootRef,
           ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
-          modifications: [
+          $screen_animations: FADE_SCREEN_ANIMATIONS,
+        },
+      };
+      break;
+
+    case 'progress_screen':
+      bedrockJson = {
+        namespace: 'progress',
+        progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        world_loading_progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        overworld_loading_progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        nether_loading_progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        theend_loading_progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        world_saving_progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        world_convert_modal_progress_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+        },
+        world_modal_progress_panel: {
+          type: 'panel',
+          size: ['100%', '100%'],
+          controls: [
             {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_death_overlay@${rootRef}`]: { layer: 2 } },
+              [`nomedesu_progress_view@${rootRef}`]: {},
             },
           ],
         },
       };
       break;
-    case 'progress_screen':
-      bedrockJson = {
-        namespace: 'progress',
-        'world_loading_progress_screen@progress.progress_screen': {
-          $screen_bg_content: bgContent,
-          modifications: [
-            {
-              array_name: 'controls',
-              operation: 'insert_front',
-              value: { [`nomedesu_progress_overlay@${rootRef}`]: { layer: 2 } },
-            },
-          ],
-        },
-      };
+
+    default:
+      bedrockJson = { namespace: meta.bedrockNamespace };
       break;
   }
 
   return { nomedesuJson, bedrockJson };
+}
+
+/**
+ * Builds clean, native-compatible overrides for vanilla interactive screens
+ * (Play, Settings, HUD, Inventory, Chest, Chat) so real worlds, settings, slots & chat keep working 100%,
+ * while picking up the pack's animated background, global theme, and HUD positions.
+ */
+function buildNativeThemedScreenJson(
+  meta: GuiScreenMeta,
+  layout: GuiScreenLayout,
+): Record<string, unknown> {
+  const bgContent = 'nomedesu_background.nomedesu_static_background';
+  const settingBgContent = 'nomedesu_background.nomedesu_setting_static_background';
+
+  switch (meta.id) {
+    case 'play_screen':
+      return {
+        namespace: 'play',
+        play_screen: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
+          $screen_animations: FADE_SCREEN_ANIMATIONS,
+        },
+      };
+
+    case 'settings_screen':
+      return {
+        namespace: 'settings',
+        settings_screen_base: {
+          ...(layout.useAnimeBg ? { $screen_bg_content: settingBgContent } : {}),
+          $screen_animations: FADE_SCREEN_ANIMATIONS,
+        },
+      };
+
+    case 'hud_screen': {
+      const defaults = getScreenMeta('hud_screen').defaultWidgets;
+      const defMap = new Map(defaults.map((w) => [w.id, w]));
+      const hotbar = layout.widgets.hotbar;
+      const coords = layout.widgets.coords_box;
+      const paperDoll = layout.widgets.paper_doll;
+      const actionBar = layout.widgets.action_bar;
+      const chatFeed = layout.widgets.chat_feed;
+
+      const deltaOffset = (w: GuiWidgetLayout | undefined, id: string): [string, string] | null => {
+        if (!w) return null;
+        const d = defMap.get(id);
+        if (!d) return null;
+        const dx = Number((w.x - d.x).toFixed(1));
+        const dy = Number((w.y - d.y).toFixed(1));
+        if (Math.abs(dx) < 0.2 && Math.abs(dy) < 0.2) return null;
+        return [pct(dx), pct(dy)];
+      };
+
+      const hotbarDelta = deltaOffset(hotbar, 'hotbar');
+      const coordsDelta = deltaOffset(coords, 'coords_box');
+      const dollDelta = deltaOffset(paperDoll, 'paper_doll');
+      const actionDelta = deltaOffset(actionBar, 'action_bar');
+      const chatDelta = deltaOffset(chatFeed, 'chat_feed');
+
+      return {
+        namespace: 'hud',
+        ...(hotbar && (!hotbar.visible || hotbarDelta)
+          ? {
+              centered_gui_elements_at_bottom_middle: {
+                ...(hotbarDelta ? { offset: hotbarDelta } : {}),
+                ...(hotbar.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+        ...(coords && (!coords.visible || coordsDelta)
+          ? {
+              player_position: {
+                ...(coordsDelta ? { offset: coordsDelta } : {}),
+                ...(coords.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+        ...(paperDoll && (!paperDoll.visible || dollDelta)
+          ? {
+              hud_player: {
+                ...(dollDelta ? { offset: dollDelta } : {}),
+                ...(paperDoll.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+        ...(actionBar && (!actionBar.visible || actionDelta)
+          ? {
+              item_name_text_root: {
+                ...(actionDelta ? { offset: actionDelta } : {}),
+                ...(actionBar.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+        ...(chatFeed && (!chatFeed.visible || chatDelta)
+          ? {
+              chat_panel: {
+                ...(chatDelta ? { offset: chatDelta } : {}),
+                ...(chatFeed.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+      };
+    }
+
+    case 'inventory_screen': {
+      const recipeBook = layout.widgets.recipe_book;
+      return {
+        namespace: 'crafting',
+        ...(recipeBook && !recipeBook.visible
+          ? {
+              recipe_book: {
+                ignored: true,
+              },
+            }
+          : {}),
+      };
+    }
+
+    case 'chest_screen':
+      return {
+        namespace: 'chest',
+      };
+
+    case 'chat_screen':
+      return {
+        namespace: 'chat',
+        chat_background: {
+          type: 'image',
+          size: ['100%', '100%'],
+          texture: 'textures/ui/Black',
+          alpha: Number(clamp01(layout.bgAlpha).toFixed(2)),
+        },
+      };
+
+    default:
+      return { namespace: meta.bedrockNamespace };
+  }
 }
 
 export function buildSoundDefinitionsObject(tracks: MusicTrackMeta[]): Record<string, unknown> {
@@ -859,6 +1986,10 @@ export function writeNomeDesuProjectFiles(
 
   const [r, g, b] = rgbFloat(config.accentHex);
   const [ar, ag, ab] = hexToRgb(config.accentHex);
+  const buttonStyle: GuiButtonStyle = config.buttonStyle || 'glass';
+  const titleFont = resolveBedrockFont(config.fontType, 'title', config.packName);
+  const buttonFont = resolveBedrockFont(config.fontType, 'button');
+  const bodyFont = resolveBedrockFont(config.fontType, 'body');
   let fileCount = 0;
 
   const writeFile = (rel: string, data: string | Buffer) => {
@@ -866,6 +1997,11 @@ export function writeNomeDesuProjectFiles(
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, data);
     fileCount++;
+  };
+
+  const writeNineSlice = (relNoExt: string, pngBuf: Buffer, metaJson = NINESLICE_16_4) => {
+    writeFile(`${relNoExt}.png`, pngBuf);
+    writeFile(`${relNoExt}.json`, metaJson);
   };
 
   const removeIfExists = (rel: string) => {
@@ -877,7 +2013,7 @@ export function writeNomeDesuProjectFiles(
     format_version: 2,
     header: {
       name: config.packName.trim() || 'NomeDesu Custom UI',
-      description: config.description.trim() || 'Built with PEADDED v0.3.7',
+      description: config.description.trim() || 'Built with PEADDED v0.3.8',
       uuid: headerUuid,
       version: config.version,
       min_engine_version: config.minEngineVersion,
@@ -893,7 +2029,7 @@ export function writeNomeDesuProjectFiles(
     metadata: {
       authors: [config.author.trim() || 'PEADDED'],
       generated_with: {
-        peadded: ['0.3.7'],
+        peadded: ['0.3.8'],
       },
     },
   };
@@ -1007,18 +2143,64 @@ export function writeNomeDesuProjectFiles(
   }
 
   const screenLayouts = mergeScreenLayouts(config.screens);
-  const enabledScreenFiles: string[] = [];
 
+  // Collect custom per-widget button colors so buttons with custom colors get dedicated 9-slice textures
+  const customButtonColorPrefixes = new Map<string, string>();
+  const globalHexTag = normalizeHexTag(config.accentHex);
+  for (const meta of GUI_SCREEN_CATALOG) {
+    if (!CUSTOM_LAYOUT_SCREEN_IDS.has(meta.id)) continue;
+    const layout = screenLayouts[meta.id];
+    if (!layout.enabled) continue;
+    for (const w of Object.values(layout.widgets)) {
+      if (w.kind === 'button_group' && w.color) {
+        const tag = normalizeHexTag(w.color);
+        if (tag !== globalHexTag && !customButtonColorPrefixes.has(tag)) {
+          customButtonColorPrefixes.set(tag, `nomedesu_res/nomedesu_button/custom_${tag}`);
+        }
+      }
+    }
+  }
+
+  // Clean stale custom_*.png/.json files from previous saves
+  const btnResDir = path.join(projectDir, 'nomedesu_res', 'nomedesu_button');
+  if (fs.existsSync(btnResDir)) {
+    try {
+      for (const name of fs.readdirSync(btnResDir)) {
+        if (/^custom_[0-9a-f]{6}_/i.test(name)) {
+          fs.unlinkSync(path.join(btnResDir, name));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Write enabled screens
+  const enabledCustomScreenFiles: string[] = [];
   for (const meta of GUI_SCREEN_CATALOG) {
     const layout = screenLayouts[meta.id];
-    if (layout.enabled) {
-      const { nomedesuJson, bedrockJson } = buildScreenFilesForMeta(meta, layout, config);
-      writeFile(meta.nomedesuFile, JSON.stringify(nomedesuJson, null, 2));
-      writeFile(meta.bedrockFile, JSON.stringify(bedrockJson, null, 2));
-      enabledScreenFiles.push(meta.nomedesuFile);
-    } else {
+    if (!layout.enabled) {
       removeIfExists(meta.nomedesuFile);
       removeIfExists(meta.bedrockFile);
+      continue;
+    }
+
+    if (CUSTOM_LAYOUT_SCREEN_IDS.has(meta.id)) {
+      const { nomedesuJson, bedrockJson } = buildCustomScreenFiles(
+        meta,
+        layout,
+        config,
+        customButtonColorPrefixes,
+      );
+      writeFile(meta.nomedesuFile, JSON.stringify(nomedesuJson, null, 2));
+      writeFile(meta.bedrockFile, JSON.stringify(bedrockJson, null, 2));
+      enabledCustomScreenFiles.push(meta.nomedesuFile);
+    } else {
+      // Native interactive screens (Play, Settings, HUD, Inventory, Chest, Chat):
+      // Remove any legacy nomedesu_*_scr.json so _ui_defs stays 100% clean
+      removeIfExists(meta.nomedesuFile);
+      const bedrockJson = buildNativeThemedScreenJson(meta, layout);
+      writeFile(meta.bedrockFile, JSON.stringify(bedrockJson, null, 2));
     }
   }
 
@@ -1026,12 +2208,14 @@ export function writeNomeDesuProjectFiles(
     ui_defs: [
       'nomedesu_config/config.json',
       'nomedesu_ui/nomedesu_common/nomedesu_ui_common.json',
+      'nomedesu_ui/nomedesu_common/nomedesu_button.json',
       'nomedesu_ui/nomedesu_common/nomedesu_bg_common.json',
       'nomedesu_ui/nomedesu_common/nomedesu_anim.json',
-      ...enabledScreenFiles,
+      ...enabledCustomScreenFiles,
     ],
   };
   writeFile('ui/_ui_defs.json', JSON.stringify(uiDefs, null, 2));
+  writeFile('ui/_global_variables.json', JSON.stringify(buildGlobalVariablesJson(config.accentHex), null, 2));
 
   const bgFrameDuration = normalizePackFrameDuration(config.frameDuration, 0.04);
   const overlayFrameDuration = normalizePackFrameDuration(config.customAnimFrameDuration, 0.05);
@@ -1041,10 +2225,10 @@ export function writeNomeDesuProjectFiles(
       '$nomedesu_hide_enchanted_text|default': config.hideEnchantedText,
       '$nomedesu_enable_chunk_position|default': config.enableChunkPosition,
       '$nomedesu_enable_highlight_items|default': config.enableHighlightItems,
-      '$nomedesu_start_label_font_type|default': config.fontType,
-      '$nomedesu_button_text_font_type|default': config.fontType,
-      '$nomedesu_label_font_type|default': config.fontType,
-      '$nomedesu_dialog_font_type|default': config.fontType,
+      '$nomedesu_start_label_font_type|default': titleFont,
+      '$nomedesu_button_text_font_type|default': buttonFont,
+      '$nomedesu_label_font_type|default': bodyFont,
+      '$nomedesu_dialog_font_type|default': bodyFont,
       '$nomedesu_settings_button_icon_textures|default': 'nomedesu_res/nomedesu_button/nomedesu_transparent',
       '$nomedesu_button_icon_textures|default': 'nomedesu_res/nomedesu_button/nomedesu_transparent',
       '$nomedesu_icon_color|default': [r, g, b],
@@ -1078,16 +2262,12 @@ export function writeNomeDesuProjectFiles(
     'custom_empty_image@nomedesu_config.nomedesu_main_config': { type: 'image' },
     empty_label: { type: 'label' },
     empty_custom: { type: 'custom' },
-    'nomedesu_action_button@common_buttons.light_text_button': {
-      '$button_text|default': 'Button',
-      '$pressed_button_name|default': 'button.menu_play',
-      '$button_text_font_type|default': '$nomedesu_button_text_font_type',
-    },
     'nomedesu_gradient_renderer@nomedesu_common.empty_custom': {
       renderer: 'gradient_renderer',
-      layer: -10,
+      layer: -9,
     },
     'nomedesu_setting_scr_background@nomedesu_common.custom_empty_panel': {
+      size: ['100%', '100%'],
       controls: [
         {
           'nomedesu_background_path@nomedesu_common.empty_image': {
@@ -1095,19 +2275,19 @@ export function writeNomeDesuProjectFiles(
             size: ['100%', '100%'],
             texture: '$nomedesu_scr_background_path',
             fill: true,
-            layer: 1,
+            layer: -12,
           },
         },
         {
           'nomedesu_animation_background_frame@nomedesu_background.nomedesu_animation_background_frame': {
             ignored: '(not $use_background_animation)',
-            layer: 1,
+            layer: -11,
           },
         },
         {
           'nomedesu_overlay_animation_frame@nomedesu_background.nomedesu_overlay_animation_frame': {
             ignored: '(not $use_custom_overlay_animation)',
-            layer: 2,
+            layer: -10,
           },
         },
         {
@@ -1117,28 +2297,18 @@ export function writeNomeDesuProjectFiles(
             texture: 'textures/ui/Black',
             fill: true,
             alpha: '$black_background_layer_alpha',
-            layer: 3,
+            layer: -8,
           },
         },
       ],
     },
     'nomedesu_scr_background@nomedesu_common.custom_empty_panel': {
+      size: ['100%', '100%'],
       controls: [
-        {
-          'use_gradient@nomedesu_common.nomedesu_gradient_renderer': {
-            ignored: '(not $use_gradient_renderer)',
-            size: ['45%', '100%'],
-            gradient_direction: 'horizontal',
-            color1: '$nomedesu_color_gradient_renderer',
-            color2: [0, 0, 0, 0.0],
-            anchor_from: 'left_middle',
-            anchor_to: 'left_middle',
-          },
-        },
         {
           'static_bg@nomedesu_common.empty_image': {
             ignored: '(not $use_background_static_customs)',
-            layer: -11,
+            layer: -12,
             fill: true,
             texture: '$nomedesu_scr_background_path',
             size: ['100%', '100%'],
@@ -1147,12 +2317,24 @@ export function writeNomeDesuProjectFiles(
         {
           'anim_bg@nomedesu_background.nomedesu_animation_background_frame': {
             ignored: '(not $use_background_animation)',
-            layer: -10,
+            layer: -11,
           },
         },
         {
           'overlay_anim_bg@nomedesu_background.nomedesu_overlay_animation_frame': {
             ignored: '(not $use_custom_overlay_animation)',
+            layer: -10,
+          },
+        },
+        {
+          'use_gradient@nomedesu_common.nomedesu_gradient_renderer': {
+            ignored: '(not $use_gradient_renderer)',
+            size: ['48%', '100%'],
+            gradient_direction: 'horizontal',
+            color1: '$nomedesu_color_gradient_renderer',
+            color2: [0, 0, 0, 0.0],
+            anchor_from: 'left_middle',
+            anchor_to: 'left_middle',
             layer: -9,
           },
         },
@@ -1160,11 +2342,16 @@ export function writeNomeDesuProjectFiles(
     },
   };
   writeFile('nomedesu_ui/nomedesu_common/nomedesu_ui_common.json', JSON.stringify(uiCommon, null, 2));
+  writeFile(
+    'nomedesu_ui/nomedesu_common/nomedesu_button.json',
+    JSON.stringify(buildCustomButtonJson(buttonFont, buttonStyle), null, 2),
+  );
 
   writeFile(
     'nomedesu_ui/nomedesu_common/nomedesu_bg_common.json',
     JSON.stringify(
       buildFrameChainJson(
+        activeBgAnimated,
         activeBgFrameCount,
         bgFrameDuration,
         activeOverlayCount,
@@ -1178,55 +2365,146 @@ export function writeNomeDesuProjectFiles(
 
   const uiAnim = {
     namespace: 'nomedesu_anim',
-    nomedesu_start_out_anim_push: {
-      anim_type: 'offset',
-      easing: 'in_cubic',
-      duration: '$transition_time_push',
-      from: [2, 0],
-      to: ['-25%', 0],
-      play_event: 'screen.exit_push',
-      end_event: 'screen.exit_end',
-    },
-    nomedesu_start_in_anim_push: {
-      anim_type: 'offset',
-      easing: 'out_cubic',
-      duration: '$transition_time_push',
-      from: ['-25%', 0],
-      to: [2, 0],
-      play_event: 'screen.entrance_push',
-      end_event: 'screen.entrance_end',
-    },
-    nomedesu_start_in_anim_pop: {
-      anim_type: 'offset',
-      easing: 'out_cubic',
-      duration: '$transition_time_pop',
-      from: ['-25%', 0],
-      to: [2, 0],
-      play_event: 'screen.entrance_pop',
-      end_event: 'screen.entrance_end',
-    },
     nomedesu_loading_bar_anim_size_0: {
       anim_type: 'size',
       easing: 'in_sine',
       duration: 1.4,
-      from: ['10%', '100%'],
-      to: ['100%', '100%'],
+      from: ['14%', '100% - 2px'],
+      to: ['68%', '100% - 2px'],
       next: '@nomedesu_anim.nomedesu_loading_bar_anim_size_1',
     },
     nomedesu_loading_bar_anim_size_1: {
       anim_type: 'size',
       easing: 'linear',
       duration: 0.9,
-      from: ['100%', '100%'],
-      to: ['10%', '100%'],
+      from: ['68%', '100% - 2px'],
+      to: ['14%', '100% - 2px'],
       next: '@nomedesu_anim.nomedesu_loading_bar_anim_size_0',
+    },
+    nomedesu_loading_bar_anim_offset_0: {
+      anim_type: 'offset',
+      easing: 'in_sine',
+      duration: 1.4,
+      from: ['-14%', 0],
+      to: ['100%', 0],
+      next: '@nomedesu_anim.nomedesu_loading_bar_anim_offset_1',
+    },
+    nomedesu_loading_bar_anim_offset_1: {
+      anim_type: 'offset',
+      easing: 'out_cubic',
+      duration: 0.9,
+      from: ['-68%', 0],
+      to: ['100%', 0],
+      next: '@nomedesu_anim.nomedesu_loading_bar_anim_offset_0',
     },
   };
   writeFile('nomedesu_ui/nomedesu_common/nomedesu_anim.json', JSON.stringify(uiAnim, null, 2));
 
+  // Generate 9-slice button & panel textures matching the user's accent color & button style
+  const mainBtnSet = renderButtonTextureSet(config.accentHex, buttonStyle);
+  writeNineSlice('nomedesu_res/nomedesu_button/primary_default', mainBtnSet.primaryDefault);
+  writeNineSlice('nomedesu_res/nomedesu_button/primary_hover', mainBtnSet.primaryHover);
+  writeNineSlice('nomedesu_res/nomedesu_button/primary_pressed', mainBtnSet.primaryPressed);
+  writeNineSlice('nomedesu_res/nomedesu_button/secondary_default', mainBtnSet.secondaryDefault);
+  writeNineSlice('nomedesu_res/nomedesu_button/secondary_hover', mainBtnSet.secondaryHover);
+  writeNineSlice('nomedesu_res/nomedesu_button/secondary_pressed', mainBtnSet.secondaryPressed);
+  writeNineSlice('nomedesu_res/nomedesu_button/button_locked', mainBtnSet.locked);
+
+  // Per-widget custom button color textures
+  for (const [hexTag, prefix] of customButtonColorPrefixes.entries()) {
+    const customSet = renderButtonTextureSet(`#${hexTag}`, buttonStyle);
+    writeNineSlice(`${prefix}_primary_default`, customSet.primaryDefault);
+    writeNineSlice(`${prefix}_primary_hover`, customSet.primaryHover);
+    writeNineSlice(`${prefix}_primary_pressed`, customSet.primaryPressed);
+    writeNineSlice(`${prefix}_secondary_default`, customSet.secondaryDefault);
+    writeNineSlice(`${prefix}_secondary_hover`, customSet.secondaryHover);
+    writeNineSlice(`${prefix}_secondary_pressed`, customSet.secondaryPressed);
+  }
+
+  // Cards & progress bar 9-slice textures
+  const panelCardPng = createRoundedNineSlicePng({
+    fill: [14, 18, 28, 212],
+    border: [255, 255, 255, 58],
+    topSheenAlpha: 0.08,
+    bottomShadeAlpha: 0.16,
+  });
+  const panelAccentCardPng = createRoundedNineSlicePng({
+    fill: [14, 18, 28, 222],
+    border: [ar, ag, ab, 215],
+    topSheenAlpha: 0.12,
+    bottomShadeAlpha: 0.18,
+  });
+  const progressTrackPng = createRoundedNineSlicePng({
+    fill: [12, 16, 24, 232],
+    border: [255, 255, 255, 72],
+  });
+  const progressFillPng = createRoundedNineSlicePng({
+    fill: [ar, ag, ab, 248],
+    border: [
+      clampByte(ar * 0.72 + 255 * 0.28),
+      clampByte(ag * 0.72 + 255 * 0.28),
+      clampByte(ab * 0.72 + 255 * 0.28),
+      255,
+    ],
+    topSheenAlpha: 0.25,
+  });
+
+  writeNineSlice('nomedesu_res/nomedesu_button/panel_card', panelCardPng);
+  writeNineSlice('nomedesu_res/nomedesu_button/panel_accent_card', panelAccentCardPng);
+  writeNineSlice('nomedesu_res/nomedesu_button/progress_track', progressTrackPng);
+  writeNineSlice('nomedesu_res/nomedesu_button/progress_fill', progressFillPng);
+
+  // Legacy helper textures kept for compatibility
   writeFile('nomedesu_res/nomedesu_button/nomedesu_transparent.png', createSolidPng(16, 16, 0, 0, 0, 0));
-  writeFile('nomedesu_res/nomedesu_button/nomedesu_gray.png', createSolidPng(16, 16, 48, 54, 66, 190));
-  writeFile('nomedesu_res/nomedesu_button/nomedesu_accent.png', createSolidPng(16, 16, ar, ag, ab, 230));
+  writeNineSlice('nomedesu_res/nomedesu_button/nomedesu_gray', panelCardPng);
+  writeNineSlice('nomedesu_res/nomedesu_button/nomedesu_accent', progressFillPng);
+
+  // Crisp 16x16 white action icons (tinted in JSON UI via "color")
+  for (const iconId of UI_ICON_LIST) {
+    writeFile(`nomedesu_res/nomedesu_icon/${iconId}.png`, createUiIconPng(iconId));
+  }
+
+  // Global vanilla UI textures override (like Solo Leveling UI) so Play/Settings/Inventory/Chest/Dialogs match the theme
+  const accentBorder: RgbaTuple = [ar, ag, ab, 250];
+  const brightAccentBorder: RgbaTuple = [
+    clampByte(ar * 0.65 + 255 * 0.35),
+    clampByte(ag * 0.65 + 255 * 0.35),
+    clampByte(ab * 0.65 + 255 * 0.35),
+    255,
+  ];
+  const dialogPanelPng = createRoundedNineSlicePng({
+    fill: [18, 22, 32, 236],
+    border: [ar, ag, ab, 170],
+    topSheenAlpha: 0.08,
+    bottomShadeAlpha: 0.16,
+  });
+  const focusWhitePng = createBorderFramePng(accentBorder, 1, 16);
+  const focusSelectedPng = createBorderFramePng(brightAccentBorder, 2, 16);
+
+  writeNineSlice('textures/ui/button_borderless_light', mainBtnSet.secondaryDefault);
+  writeNineSlice('textures/ui/button_borderless_lighthover', mainBtnSet.secondaryHover);
+  writeNineSlice('textures/ui/button_borderless_lightpressed', mainBtnSet.secondaryPressed);
+  writeNineSlice('textures/ui/button_borderless_lightpressednohover', mainBtnSet.secondaryPressed);
+  writeNineSlice('textures/ui/button_borderless_dark', mainBtnSet.secondaryDefault);
+  writeNineSlice('textures/ui/button_borderless_darkhover', mainBtnSet.secondaryHover);
+  writeNineSlice('textures/ui/button_borderless_darkpressed', mainBtnSet.secondaryPressed);
+  writeNineSlice('textures/ui/dialog_background_opaque', dialogPanelPng);
+  writeNineSlice('textures/ui/background_panel', panelCardPng);
+  writeNineSlice('textures/ui/background_with_border', panelAccentCardPng);
+  writeNineSlice('textures/ui/focus_border_white', focusWhitePng, NINESLICE_16_2);
+  writeNineSlice('textures/ui/focus_border_selected', focusSelectedPng, NINESLICE_16_2);
+  writeNineSlice('textures/ui/hud_tip_text_background', panelCardPng);
+  writeNineSlice('textures/ui/slider_progress', progressFillPng);
+  writeNineSlice('textures/ui/slider_progress_hover', progressFillPng);
+  writeNineSlice('textures/ui/filled_progress_bar', progressFillPng);
+  writeNineSlice('textures/ui/empty_progress_bar', progressTrackPng);
+  writeFile('textures/ui/Black.png', createSolidPng(4, 4, 0, 0, 0, 255));
+  writeFile('textures/ui/screen_background.png', createSolidPng(4, 4, 8, 10, 16, 170));
+  if (config.enableHighlightItems) {
+    writeFile('textures/ui/selected_hotbar_slot.png', createHotbarSelectorPng(config.accentHex));
+  } else {
+    removeIfExists('textures/ui/selected_hotbar_slot.png');
+  }
 
   const soundDefsPath = path.join(projectDir, 'sounds/sound_definitions.json');
   if (tracks.length > 0) {

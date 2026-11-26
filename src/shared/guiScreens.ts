@@ -46,9 +46,29 @@ export type GuiButtonActionId =
   | 'exit_game'
   | 'none';
 
+export type GuiButtonIconId =
+  | 'play'
+  | 'settings'
+  | 'store'
+  | 'skin'
+  | 'achievements'
+  | 'create'
+  | 'friends'
+  | 'servers'
+  | 'resume'
+  | 'quit'
+  | 'respawn'
+  | 'menu'
+  | 'back'
+  | 'invite'
+  | 'help'
+  | 'exit'
+  | 'none';
+
 interface GuiButtonActionMeta {
   id: GuiButtonActionId;
   bedrockButtonName: string;
+  icon: GuiButtonIconId;
   previewScreen?: GuiScreenId;
   label: BilingualText;
   shortTarget: BilingualText;
@@ -57,7 +77,8 @@ interface GuiButtonActionMeta {
 export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'play_screen',
-    bedrockButtonName: 'button.menu_play',
+    bedrockButtonName: '$play_button_target',
+    icon: 'play',
     previewScreen: 'play_screen',
     label: { th: 'หน้าเลือกโลก (Play)', en: 'Play / Worlds Screen' },
     shortTarget: { th: 'เลือกโลก', en: 'Play' },
@@ -65,6 +86,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'settings_screen',
     bedrockButtonName: 'button.menu_settings',
+    icon: 'settings',
     previewScreen: 'settings_screen',
     label: { th: 'หน้าตั้งค่า (Settings)', en: 'Settings Screen' },
     shortTarget: { th: 'ตั้งค่า', en: 'Settings' },
@@ -72,24 +94,28 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'store_screen',
     bedrockButtonName: 'button.menu_store',
+    icon: 'store',
     label: { th: 'ร้านค้า (Marketplace)', en: 'Marketplace Store' },
     shortTarget: { th: 'ร้านค้า', en: 'Store' },
   },
   {
     id: 'dressing_room',
-    bedrockButtonName: 'button.to_profile_or_skins_screen',
+    bedrockButtonName: 'button.to_profile_screen',
+    icon: 'skin',
     label: { th: 'ห้องแต่งตัว / สกิน (Dressing Room)', en: 'Dressing Room / Skins' },
     shortTarget: { th: 'แต่งตัว', en: 'Skins' },
   },
   {
     id: 'achievements_screen',
     bedrockButtonName: 'button.menu_achievements',
+    icon: 'achievements',
     label: { th: 'ความสำเร็จ (Achievements)', en: 'Achievements' },
     shortTarget: { th: 'ความสำเร็จ', en: 'Achievements' },
   },
   {
     id: 'create_world',
     bedrockButtonName: 'button.menu_local_world_create',
+    icon: 'create',
     previewScreen: 'progress_screen',
     label: { th: 'สร้างโลกใหม่ (Create New World)', en: 'Create New World' },
     shortTarget: { th: 'สร้างโลก', en: 'New World' },
@@ -97,6 +123,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'friends_tab',
     bedrockButtonName: 'button.menu_friends',
+    icon: 'friends',
     previewScreen: 'play_screen',
     label: { th: 'แท็บเพื่อน (Friends)', en: 'Friends Tab' },
     shortTarget: { th: 'เพื่อน', en: 'Friends' },
@@ -104,6 +131,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'servers_tab',
     bedrockButtonName: 'button.menu_servers',
+    icon: 'servers',
     previewScreen: 'play_screen',
     label: { th: 'แท็บเซิร์ฟเวอร์ (Servers)', en: 'Servers Tab' },
     shortTarget: { th: 'เซิร์ฟเวอร์', en: 'Servers' },
@@ -111,6 +139,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'resume_game',
     bedrockButtonName: 'button.menu_continue',
+    icon: 'resume',
     previewScreen: 'hud_screen',
     label: { th: 'กลับเข้าเกม (Resume Game)', en: 'Resume Game' },
     shortTarget: { th: 'เข้าเกม', en: 'Resume' },
@@ -118,6 +147,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'save_and_quit',
     bedrockButtonName: 'button.menu_quit',
+    icon: 'quit',
     previewScreen: 'start_screen',
     label: { th: 'บันทึกและออก (Save & Quit)', en: 'Save & Quit' },
     shortTarget: { th: 'ออกโลก', en: 'Quit World' },
@@ -125,6 +155,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'respawn',
     bedrockButtonName: 'button.respawn_button',
+    icon: 'respawn',
     previewScreen: 'hud_screen',
     label: { th: 'เกิดใหม่ (Respawn)', en: 'Respawn' },
     shortTarget: { th: 'เกิดใหม่', en: 'Respawn' },
@@ -132,6 +163,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'main_menu',
     bedrockButtonName: 'button.main_menu_button',
+    icon: 'menu',
     previewScreen: 'start_screen',
     label: { th: 'กลับหน้าเมนูหลัก (Main Menu)', en: 'Main Menu' },
     shortTarget: { th: 'เมนูหลัก', en: 'Main Menu' },
@@ -139,6 +171,7 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'back',
     bedrockButtonName: 'button.menu_exit',
+    icon: 'back',
     previewScreen: 'start_screen',
     label: { th: 'ย้อนกลับหน้าเดิม (Back)', en: 'Back to Previous Screen' },
     shortTarget: { th: 'ย้อนกลับ', en: 'Back' },
@@ -146,24 +179,28 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
   {
     id: 'invite_players',
     bedrockButtonName: 'button.menu_invite_players',
+    icon: 'invite',
     label: { th: 'เชิญเพื่อนเข้าโลก (Invite)', en: 'Invite to Game' },
     shortTarget: { th: 'เชิญเพื่อน', en: 'Invite' },
   },
   {
     id: 'how_to_play',
     bedrockButtonName: 'button.menu_how_to_play',
+    icon: 'help',
     label: { th: 'วิธีเล่น (How to Play)', en: 'How to Play' },
     shortTarget: { th: 'วิธีเล่น', en: 'Help' },
   },
   {
     id: 'exit_game',
     bedrockButtonName: 'button.menu_exit',
+    icon: 'exit',
     label: { th: 'ออกจากเกม (Exit Game)', en: 'Exit Game' },
     shortTarget: { th: 'ออกเกม', en: 'Exit' },
   },
   {
     id: 'none',
     bedrockButtonName: '',
+    icon: 'none',
     label: { th: 'แสดงข้อความอย่างเดียว (ไม่เปลี่ยนหน้า)', en: 'Display Only (No Action)' },
     shortTarget: { th: 'ไม่ลิงก์', en: 'Static' },
   },
@@ -171,6 +208,16 @@ export const GUI_BUTTON_ACTIONS: GuiButtonActionMeta[] = [
 
 export function getButtonActionMeta(actionId: GuiButtonActionId): GuiButtonActionMeta {
   return GUI_BUTTON_ACTIONS.find((a) => a.id === actionId) || GUI_BUTTON_ACTIONS[GUI_BUTTON_ACTIONS.length - 1];
+}
+
+export function resolveBedrockButtonName(actionId: GuiButtonActionId, screenId: GuiScreenId): string {
+  if (actionId === 'play_screen') {
+    return screenId === 'start_screen' ? '$play_button_target' : 'button.menu_play';
+  }
+  if (actionId === 'dressing_room') {
+    return screenId === 'pause_screen' ? 'button.to_profile_or_skins_screen' : 'button.to_profile_screen';
+  }
+  return getButtonActionMeta(actionId).bedrockButtonName;
 }
 
 export interface GuiButtonItem {
@@ -265,21 +312,23 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         labelI18n: { th: 'ชุดปุ่มเมนูหลัก', en: 'Main Menu Buttons' },
         kind: 'button_group',
         x: 5,
-        y: 34,
+        y: 31,
         w: 33,
-        h: 44,
-        opacity: 0.96,
+        h: 50,
+        opacity: 0.98,
         visible: true,
-        text: 'เข้าเล่น|ตั้งค่า|ร้านค้า',
-        sampleTextI18n: { th: 'เข้าเล่น|ตั้งค่า|ร้านค้า', en: 'Play|Settings|Marketplace' },
+        text: 'เข้าเล่น|ตั้งค่า|ห้องแต่งตัว|ร้านค้า',
+        sampleTextI18n: { th: 'เข้าเล่น|ตั้งค่า|ห้องแต่งตัว|ร้านค้า', en: 'Play|Settings|Dressing Room|Marketplace' },
         buttons: [
           { id: 'btn_play', label: 'Play', action: 'play_screen' },
           { id: 'btn_settings', label: 'Settings', action: 'settings_screen' },
+          { id: 'btn_skins', label: 'Dressing Room', action: 'dressing_room' },
           { id: 'btn_store', label: 'Marketplace', action: 'store_screen' },
         ],
         defaultButtonsI18n: [
           { id: 'btn_play', label: { th: 'เข้าเล่น', en: 'Play' }, action: 'play_screen' },
           { id: 'btn_settings', label: { th: 'ตั้งค่า', en: 'Settings' }, action: 'settings_screen' },
+          { id: 'btn_skins', label: { th: 'ห้องแต่งตัว', en: 'Dressing Room' }, action: 'dressing_room' },
           { id: 'btn_store', label: { th: 'ร้านค้า', en: 'Marketplace' }, action: 'store_screen' },
         ],
       },

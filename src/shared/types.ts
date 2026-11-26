@@ -34,8 +34,16 @@ export type AnimePresetId =
 
 export type BgMediaType = 'preset' | 'image' | 'gif' | 'video';
 export type OverlayFitMode = 'contain' | 'cover';
+export type GuiButtonStyle = 'glass' | 'solid' | 'minimal';
 
-export type NomeDesuFontType = 'NotoSans' | 'Nunito' | 'ComicRelief' | 'SamsungOne700';
+export type NomeDesuFontType =
+  | 'smooth'
+  | 'default'
+  | 'MinecraftTen'
+  | 'NotoSans'
+  | 'Nunito'
+  | 'ComicRelief'
+  | 'SamsungOne700';
 
 export type MusicSlotId =
   | 'custom.music.0'
@@ -148,6 +156,7 @@ export interface GuiConfig {
   frameDuration: number;
   frameCount: number;
   accentHex: string;
+  buttonStyle?: GuiButtonStyle;
   gradientAlpha: number;
   blackOverlayAlpha: number;
   useGradientRenderer: boolean;

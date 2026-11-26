@@ -42,6 +42,7 @@ import {
 import { ANIME_PRESET_META, pickText, tr } from '../../shared/i18n';
 import type {
   AppLanguage,
+  GuiButtonStyle,
   GuiConfig,
   GuiMediaPayload,
   ModeId,
@@ -73,7 +74,7 @@ interface GuiCreatorModeProps {
 
 const DEFAULT_CONFIG: GuiConfig = {
   packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.7',
+  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.8',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -82,10 +83,11 @@ const DEFAULT_CONFIG: GuiConfig = {
   frameDuration: 0.04,
   frameCount: 12,
   accentHex: '#3b82f6',
+  buttonStyle: 'glass',
   gradientAlpha: 0.78,
   blackOverlayAlpha: 0.65,
   useGradientRenderer: true,
-  fontType: 'NotoSans',
+  fontType: 'smooth',
   hideEnchantedText: true,
   enableChunkPosition: true,
   enableHighlightItems: true,
@@ -100,8 +102,25 @@ const DEFAULT_CONFIG: GuiConfig = {
   screens: createDefaultScreenLayouts(),
 };
 
-const ACCENT_SWATCHES = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#e2e8f0'];
-const FONTS: NomeDesuFontType[] = ['NotoSans', 'Nunito', 'ComicRelief', 'SamsungOne700'];
+const ACCENT_SWATCHES = ['#3b82f6', '#8b5cf6', '#22c55e', '#f59e0b', '#ef4444', '#e2e8f0'];
+
+const BEDROCK_FONTS: Array<{ id: NomeDesuFontType; labelTh: string; labelEn: string }> = [
+  { id: 'smooth', labelTh: 'Smooth (คมชัด ทันสมัย · รองรับภาษาไทย)', labelEn: 'Smooth (Modern Clean · Unicode/Thai)' },
+  { id: 'default', labelTh: 'Default (ฟอนต์พิกเซล Minecraft ดั้งเดิม)', labelEn: 'Default (Classic Minecraft Pixel)' },
+  { id: 'MinecraftTen', labelTh: 'MinecraftTen (หัวข้อหนาเด่น + ตัวหนังสือ Smooth)', labelEn: 'MinecraftTen (Bold Title + Smooth Body)' },
+];
+
+const BUTTON_STYLES: Array<{ id: GuiButtonStyle; labelTh: string; labelEn: string }> = [
+  { id: 'glass', labelTh: 'กระจกเข้ม + ขอบสี (ตามพรีวิว)', labelEn: 'Dark Glass + Accent Border' },
+  { id: 'solid', labelTh: 'ปุ่มสีสดมีมิติ (สไตล์ Solo Leveling)', labelEn: 'Vivid Solid Bevel (Solo Leveling)' },
+  { id: 'minimal', labelTh: 'แถบโปร่งใสเรียบหรู (Minimal)', labelEn: 'Minimal Transparent Bar' },
+];
+
+function normalizeUiFontChoice(raw?: NomeDesuFontType): NomeDesuFontType {
+  if (raw === 'default' || raw === 'ComicRelief') return 'default';
+  if (raw === 'MinecraftTen' || raw === 'SamsungOne700') return 'MinecraftTen';
+  return 'smooth';
+}
 
 function formatFrameSpeed(durationSec: number): string {
   const safe = Math.max(
@@ -1021,6 +1040,20 @@ export function GuiCreatorMode({
 
                   {selectedWidget.kind === 'button_group' ? (
                     <div className="field">
+                      <label className="field-label">{tr(lang, 'สไตล์ปุ่มในเกม', 'In-Game Button Style')}</label>
+                      <select
+                        className="select"
+                        style={{ height: 32, fontSize: 12, marginBottom: 8 }}
+                        value={config.buttonStyle || 'glass'}
+                        onChange={(e) => patch({ buttonStyle: e.target.value as GuiButtonStyle })}
+                      >
+                        {BUTTON_STYLES.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {tr(lang, st.labelTh, st.labelEn)}
+                          </option>
+                        ))}
+                      </select>
+
                       <div className="field-label">
                         <span>{tr(lang, 'ข้อความปุ่ม & หน้าปลายทางในเกม', 'Button Labels & Target Screens')}</span>
                         {selectedButtons.length < 6 && (
@@ -1728,15 +1761,30 @@ export function GuiCreatorMode({
               </div>
 
               <div className="field">
-                <label className="field-label">{tr(lang, 'ฟอนต์ NomeDesu_UI', 'NomeDesu_UI Font')}</label>
+                <label className="field-label">{tr(lang, 'สไตล์ปุ่มในเกม (9-Slice)', 'In-Game Button Style (9-Slice)')}</label>
                 <select
                   className="select"
-                  value={config.fontType}
+                  value={config.buttonStyle || 'glass'}
+                  onChange={(e) => patch({ buttonStyle: e.target.value as GuiButtonStyle })}
+                >
+                  {BUTTON_STYLES.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {tr(lang, st.labelTh, st.labelEn)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label className="field-label">{tr(lang, 'ฟอนต์ในเกม Minecraft Bedrock', 'Minecraft Bedrock Font')}</label>
+                <select
+                  className="select"
+                  value={normalizeUiFontChoice(config.fontType)}
                   onChange={(e) => patch({ fontType: e.target.value as NomeDesuFontType })}
                 >
-                  {FONTS.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
+                  {BEDROCK_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {tr(lang, f.labelTh, f.labelEn)}
                     </option>
                   ))}
                 </select>
@@ -1963,8 +2011,15 @@ export function GuiCreatorMode({
     ? `pack_icon.png  (${tr(lang, 'รูปกำหนดเอง', 'custom image')})`
     : `pack_icon.png  (${tr(lang, 'สร้างอัตโนมัติ', 'auto-generated')})`,
   'ui/_ui_defs.json',
+  'ui/_global_variables.json  (global dark & accent theme)',
   'nomedesu_config/config.json',
-  ...enabledScreens.map((m) => `${m.bedrockFile}  ->  ${m.nomedesuFile}`),
+  'nomedesu_ui/nomedesu_common/nomedesu_button.json  (custom 9-slice buttons + icons)',
+  'textures/ui/*  (themed vanilla buttons, panels, borders & hotbar selector)',
+  ...enabledScreens.map((m) =>
+    ['start_screen', 'pause_screen', 'death_screen', 'progress_screen'].includes(m.id)
+      ? `${m.bedrockFile}  ->  ${m.nomedesuFile}`
+      : `${m.bedrockFile}  (native + themed bg)`,
+  ),
   bgType === 'video' || bgType === 'gif'
     ? `nomedesu_background/nomedesu_background_frame/0_frame.png .. ${Math.max(1, bgFrameUrls.length || config.bgMediaFrameCount || config.frameCount) - 1}_frame.png  (${bgType.toUpperCase()})`
     : bgType === 'image'

@@ -25,7 +25,7 @@ export function getPeaddedSystemPrompt(
 
   if (lang === 'en') {
     const lines = [
-      'You are the AI Agent inside PEADDED v0.3.7 (NomeDesu_UI Studio) for creating and troubleshooting Minecraft Bedrock Resource Packs (NomeDesu_UI JSON UI, video/GIF/green-screen animations, and .ogg audio).',
+      'You are the AI Agent inside PEADDED v0.3.8 (NomeDesu_UI Studio) for creating and troubleshooting Minecraft Bedrock Resource Packs (NomeDesu_UI JSON UI, video/GIF/green-screen animations, and .ogg audio).',
       'Response rules:',
       '- Reply in clear, concise, natural English by default.',
       '- No long intros, no repetitive summaries, no hype or unnecessary apologies.',
@@ -51,7 +51,7 @@ export function getPeaddedSystemPrompt(
   }
 
   const lines = [
-    'คุณคือ AI Agent ในแอป PEADDED v0.3.7 (NomeDesu_UI Studio) สำหรับสร้างและแก้ปัญหา Minecraft Bedrock Resource Pack แนว NomeDesu_UI, อนิเมชันวิดีโอ/GIF/Green Screen และไฟล์เพลง .ogg',
+    'คุณคือ AI Agent ในแอป PEADDED v0.3.8 (NomeDesu_UI Studio) สำหรับสร้างและแก้ปัญหา Minecraft Bedrock Resource Pack แนว NomeDesu_UI, อนิเมชันวิดีโอ/GIF/Green Screen และไฟล์เพลง .ogg',
     'กติกาการตอบ:',
     '- ตอบภาษาไทยเป็นค่าเริ่มต้น สั้น กระชับ ตรงประเด็น',
     '- ห้ามเกริ่นนำยาว ห้ามสรุปซ้ำ ห้ามใช้คำโฆษณาหรือคำขอโทษเกินจำเป็น',

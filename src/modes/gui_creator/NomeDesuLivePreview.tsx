@@ -1,15 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   ChevronRight,
   Compass,
+  Globe,
   Heart,
+  HelpCircle,
+  Home,
+  LogOut,
+  Mail,
   Move,
   Play,
+  Plus,
+  RotateCcw,
   Send,
   Settings,
   ShoppingBag,
+  Trophy,
   User,
+  Users,
 } from 'lucide-react';
 import {
   getButtonActionMeta,
@@ -17,12 +27,13 @@ import {
   getWidgetLocalizedButtons,
   getWidgetLocalizedLabel,
   getWidgetLocalizedText,
+  type GuiButtonIconId,
   type GuiScreenId,
   type GuiScreenLayout,
   type GuiWidgetLayout,
 } from '../../shared/guiScreens';
 import { pickText, tr } from '../../shared/i18n';
-import type { AppLanguage, GuiConfig } from '../../shared/types';
+import type { AppLanguage, GuiButtonStyle, GuiConfig } from '../../shared/types';
 
 interface NomeDesuLivePreviewProps {
   lang: AppLanguage;
@@ -418,11 +429,51 @@ export function NomeDesuLivePreview({
   };
 
   const fontStack =
-    config.fontType === 'ComicRelief'
-      ? '"Comic Sans MS", cursive, sans-serif'
-      : config.fontType === 'Nunito'
-        ? '"Nunito", "Inter", sans-serif'
+    config.fontType === 'default' || config.fontType === 'ComicRelief'
+      ? 'var(--font-mono)'
+      : config.fontType === 'MinecraftTen' || config.fontType === 'SamsungOne700'
+        ? '"Segoe UI", "Inter", sans-serif'
         : 'var(--font-sans)';
+
+  const renderActionIcon = (icon: GuiButtonIconId, color: string) => {
+    const props = { size: 11, strokeWidth: 1.85, color, style: { flexShrink: 0 } };
+    switch (icon) {
+      case 'play':
+      case 'resume':
+        return <Play {...props} />;
+      case 'settings':
+        return <Settings {...props} />;
+      case 'store':
+        return <ShoppingBag {...props} />;
+      case 'skin':
+        return <User {...props} />;
+      case 'achievements':
+        return <Trophy {...props} />;
+      case 'create':
+        return <Plus {...props} />;
+      case 'friends':
+        return <Users {...props} />;
+      case 'servers':
+        return <Globe {...props} />;
+      case 'quit':
+      case 'exit':
+        return <LogOut {...props} />;
+      case 'respawn':
+        return <RotateCcw {...props} />;
+      case 'menu':
+        return <Home {...props} />;
+      case 'back':
+        return <ArrowLeft {...props} />;
+      case 'invite':
+        return <Mail {...props} />;
+      case 'help':
+        return <HelpCircle {...props} />;
+      default:
+        return null;
+    }
+  };
+
+  const buttonStyle: GuiButtonStyle = config.buttonStyle || 'glass';
 
   const renderWidgetBody = (w: GuiWidgetLayout) => {
     const accent = w.color || config.accentHex;
@@ -441,7 +492,7 @@ export function NomeDesuLivePreview({
               {displayTitle}
             </div>
             <div style={{ fontSize: 10, color: '#cbd5e1', marginTop: 2 }}>
-              v{config.version.join('.')} · {config.fontType}
+              v{config.version.join('.')} · {config.author || 'NomeDesu UI'}
             </div>
           </div>
         );
@@ -454,6 +505,36 @@ export function NomeDesuLivePreview({
             {btns.map((btn, idx) => {
               const actionMeta = getButtonActionMeta(btn.action);
               const targetHint = pickText(lang, actionMeta.shortTarget);
+              const isPrimary = idx === 0;
+              const isSolidPrimary = buttonStyle === 'solid' && isPrimary;
+              const isMinimal = buttonStyle === 'minimal';
+              const iconColor = isSolidPrimary ? '#ffffff' : accent;
+
+              const bgColor = isSolidPrimary
+                ? accent
+                : isMinimal
+                  ? isPrimary
+                    ? 'rgba(12, 16, 24, 0.72)'
+                    : 'rgba(12, 16, 24, 0.48)'
+                  : buttonStyle === 'solid'
+                    ? 'rgba(22, 27, 38, 0.90)'
+                    : isPrimary
+                      ? 'rgba(15, 20, 30, 0.90)'
+                      : 'rgba(18, 22, 30, 0.78)';
+
+              const borderCol = isSolidPrimary
+                ? 'rgba(255,255,255,0.45)'
+                : isPrimary
+                  ? accent
+                  : isMinimal
+                    ? 'rgba(255,255,255,0.14)'
+                    : buttonStyle === 'solid'
+                      ? 'rgba(220,228,244,0.42)'
+                      : 'rgba(255,255,255,0.22)';
+
+              const showLeftStripe =
+                (buttonStyle === 'glass' && isPrimary) || (isMinimal && isPrimary);
+
               return (
                 <div
                   key={btn.id || idx}
@@ -479,19 +560,28 @@ export function NomeDesuLivePreview({
                     minHeight: 22,
                     padding: '2px 8px',
                     fontSize: 11,
-                    borderColor: idx === 0 ? accent : 'rgba(255,255,255,0.16)',
-                    background: idx === 0 ? 'rgba(15, 20, 30, 0.88)' : 'rgba(18, 22, 30, 0.72)',
+                    borderRadius: isMinimal ? 2 : 6,
+                    borderColor: borderCol,
+                    borderLeftWidth: showLeftStripe ? 3 : 1,
+                    borderLeftColor: showLeftStripe ? accent : borderCol,
+                    background: bgColor,
+                    boxShadow:
+                      buttonStyle === 'solid'
+                        ? 'inset 0 -2px 0 rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.18)'
+                        : undefined,
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden' }}>
-                    {idx === 0 ? (
-                      <Play size={11} strokeWidth={1.75} color={accent} />
-                    ) : idx === 1 ? (
-                      <Settings size={11} strokeWidth={1.75} color={accent} />
-                    ) : (
-                      <ShoppingBag size={11} strokeWidth={1.75} color={accent} />
-                    )}
-                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {renderActionIcon(actionMeta.icon, iconColor)}
+                    <span
+                      style={{
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        color: '#ffffff',
+                        fontWeight: isPrimary ? 600 : 500,
+                      }}
+                    >
                       {btn.label}
                     </span>
                   </span>

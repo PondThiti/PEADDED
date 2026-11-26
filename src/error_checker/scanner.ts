@@ -482,6 +482,55 @@ export function scanPackTarget(
             ),
           });
         }
+
+        // Check for Bedrock JSON UI modifications with non-array "value" (silently ignored by Bedrock engine)
+        const checkModifications = (node: unknown) => {
+          if (!node || typeof node !== 'object') return;
+          if (Array.isArray(node)) {
+            for (const item of node) checkModifications(item);
+            return;
+          }
+          const rec = node as Record<string, unknown>;
+          if (Array.isArray(rec.modifications)) {
+            for (const mod of rec.modifications) {
+              if (!mod || typeof mod !== 'object') continue;
+              const m = mod as { operation?: string; value?: unknown };
+              if (
+                m.operation &&
+                ['insert_front', 'insert_back', 'insert_after', 'insert_before', 'replace'].includes(m.operation) &&
+                m.value !== undefined &&
+                !Array.isArray(m.value)
+              ) {
+                const line = findLineNumber(raw, '"modifications"');
+                pushIssue({
+                  ruleId: 'ui-modifications-value-array',
+                  severity: 'error',
+                  file: relPath,
+                  line,
+                  title: tr(
+                    lang,
+                    `modifications.${m.operation} ต้องใส่ "value" เป็นอาร์เรย์ [ ... ]`,
+                    `modifications.${m.operation} "value" must be an array [ ... ]`,
+                  ),
+                  explanation: tr(
+                    lang,
+                    'Minecraft Bedrock JSON UI บังคับให้คีย์ "value" ใน modifications เป็นอาร์เรย์ [ { ... } ] มิฉะนั้นเกมจะไม่โหลด UI ที่แทรกเข้าไป',
+                    'Bedrock JSON UI requires modifications "value" to be an array [ { ... } ]. A raw object is silently dropped in-game.',
+                  ),
+                  steps: [
+                    tr(lang, `เปิดไฟล์ ${relPath} ที่บรรทัด ${line}`, `Open ${relPath} at line ${line}.`),
+                    tr(lang, 'ครอบค่า "value": { ... } ด้วยวงเล็บเหลี่ยมเป็น "value": [ { ... } ]', 'Wrap "value": { ... } in square brackets as "value": [ { ... } ].'),
+                  ],
+                  snippet: extractSnippet(raw, line),
+                  autoFixable: false,
+                });
+                return;
+              }
+            }
+          }
+          for (const v of Object.values(rec)) checkModifications(v);
+        };
+        checkModifications(data);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
