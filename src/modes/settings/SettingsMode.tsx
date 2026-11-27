@@ -43,8 +43,8 @@ export function SettingsMode({
             <p className="page-sub">
               {tr(
                 lang,
-                `คู่มือการใช้งาน PEADDED v${version} · NomeDesu_UI Studio`,
-                `Usage Guide for PEADDED v${version} · NomeDesu_UI Studio`,
+                `คู่มือการใช้งาน PEADDED v${version} · GrangGlamTud Studio`,
+                `Usage Guide for PEADDED v${version} · GrangGlamTud Studio`,
               )}
             </p>
           </div>

@@ -154,7 +154,7 @@ export function HeroAnimeBanner({
       <div className="hero-scrim" />
 
       <div className="hero-content">
-        <div className="hero-eyebrow">PEADDED v{version} · NomeDesu_UI Studio</div>
+        <div className="hero-eyebrow">PEADDED v{version} · GrangGlamTud Studio</div>
         <h1 className="hero-title">{tr(lang, `สวัสดี ${userName}`, `Hi ${userName}`)}</h1>
         <p className="hero-desc">
           {projectCount > 0
@@ -165,8 +165,8 @@ export function HeroAnimeBanner({
               )
             : tr(
                 lang,
-                'สร้างแพ็ก GUI สไตล์ NomeDesu_UI ใส่พื้นหลังวิดีโอ/GIF อนิเมชัน Green Screen แทนที่เพลง .ogg และตรวจเช็ค Error ก่อนเข้าเกม',
-                'Build NomeDesu_UI packs with video/GIF backgrounds, Green Screen animations, .ogg music replacements, and pre-game error checks.',
+                'สร้างแพ็ก GUI สไตล์ GrangGlamTud Studio ใส่พื้นหลังวิดีโอ/GIF อนิเมชัน Green Screen แทนที่เพลง .ogg และตรวจเช็ค Error ก่อนเข้าเกม',
+                'Build GrangGlamTud Studio packs with video/GIF backgrounds, Green Screen animations, .ogg music replacements, and pre-game error checks.',
               )}
         </p>
         <div className="hero-actions">

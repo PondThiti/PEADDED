@@ -452,8 +452,8 @@ export function AiChatPanel({
       label: tr(lang, 'ช่วยปรับแต่ง GUI', 'Tune GUI'),
       prompt: tr(
         lang,
-        'แนะนำการตั้งค่า NomeDesu_UI (พื้นหลังวิดีโอ/GIF อนิเมชัน Green Screen และปุ่มหน้าแรก) ให้ลื่นและขนาดไฟล์เล็ก',
-        'Suggest optimal NomeDesu_UI settings (video/GIF background, Green Screen animation, and button routing) for smooth FPS and small pack size.',
+        'แนะนำการตั้งค่า GrangGlamTud Studio (พื้นหลังวิดีโอ/GIF อนิเมชัน Green Screen และปุ่มหน้าแรก) ให้ลื่นและขนาดไฟล์เล็ก',
+        'Suggest optimal GrangGlamTud Studio settings (video/GIF background, Green Screen animation, and button routing) for smooth FPS and small pack size.',
       ),
     },
     {
@@ -741,13 +741,13 @@ export function AiChatPanel({
               {targetDir
                 ? tr(
                     lang,
-                    `โฟลเดอร์แก้ไข: ${targetLabel || targetDir}`,
-                    `Workspace: ${targetLabel || targetDir}`,
+                    `โฟลเดอร์แอดออน (เข้าถึงเฉพาะโฟลเดอร์นี้): ${targetLabel || targetDir}`,
+                    `Addon Folder (scoped access only): ${targetLabel || targetDir}`,
                   )
                 : tr(
                     lang,
-                    'ยังไม่เลือกโฟลเดอร์ (เลือกเพื่อให้ AI แก้ไฟล์ได้)',
-                    'No folder selected (pick one for AI file edits)',
+                    'ยังไม่เลือกโฟลเดอร์แอดออน (เลือกเพื่อให้ AI อ่าน/แก้เฉพาะโฟลเดอร์นั้น)',
+                    'No addon folder selected (pick one for scoped AI read/edit)',
                   )}
             </span>
           </div>
@@ -929,6 +929,28 @@ export function AiChatPanel({
                     >
                       {renderAttachmentIcon(att.kind)}
                       <span>{att.name}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {msg.role === 'assistant' && msg.inspectedFiles && msg.inspectedFiles.length > 0 && (
+                <div className="ai-inspected-bar">
+                  <FileCode2 size={12} strokeWidth={1.75} style={{ flexShrink: 0, color: 'var(--accent)' }} />
+                  <span>{tr(lang, 'เปิดดูไฟล์ในแอดออนแล้ว:', 'Inspected addon files:')}</span>
+                  {msg.inspectedFiles.map((f) => (
+                    <span
+                      key={f}
+                      style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 10,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        background: 'var(--bg-surface-2)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      {f}
                     </span>
                   ))}
                 </div>

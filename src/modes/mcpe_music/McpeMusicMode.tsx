@@ -12,6 +12,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Save,
   Search,
   Trash2,
   Undo2,
@@ -24,7 +25,7 @@ import {
   type McpeMusicCategory,
   type McpeMusicSlotDef,
 } from '../../shared/mcpeMusicCatalog';
-import type { AppLanguage, McpeMusicState } from '../../shared/types';
+import type { AppLanguage, McpeMusicState, VanillaMusicTrackOption } from '../../shared/types';
 import {
   convertAudioBytesToOgg,
   decodeAudioBytes,
@@ -44,7 +45,13 @@ interface McpeMusicModeProps {
 
 export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModeProps) {
   const [musicState, setMusicState] = useState<McpeMusicState | null>(null);
+  const [packNameDraft, setPackNameDraft] = useState('');
+  const [packDescDraft, setPackDescDraft] = useState('');
+  const [savingPackMeta, setSavingPackMeta] = useState(false);
   const [discTextures, setDiscTextures] = useState<Record<string, string>>({});
+  const [vanillaTracks, setVanillaTracks] = useState<VanillaMusicTrackOption[]>([]);
+  const [selectedVanillaPath, setSelectedVanillaPath] = useState('');
+  const [loadingCurrentAudio, setLoadingCurrentAudio] = useState(false);
   const [category, setCategory] = useState<McpeMusicCategory | 'all' | 'replaced'>('all');
   const [search, setSearch] = useState('');
   const [selectedSoundId, setSelectedSoundId] = useState<string>('music.menu');
@@ -80,7 +87,11 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
   const savedUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    void window.peadded.getMcpeMusicState().then(setMusicState);
+    void window.peadded.getMcpeMusicState().then((st) => {
+      setMusicState(st);
+      setPackNameDraft(st.packName || 'PEADDED MCPE Music Studio');
+      setPackDescDraft(st.packDescription || '');
+    });
     void window.peadded.getDiscTextures().then(setDiscTextures);
     return () => {
       editorAudioRef.current?.pause();
@@ -89,6 +100,25 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
       if (savedUrlRef.current) URL.revokeObjectURL(savedUrlRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setVanillaTracks([]);
+    setSelectedVanillaPath('');
+    void window.peadded
+      .getMcpeVanillaTracks(selectedSoundId)
+      .then((list) => {
+        if (cancelled) return;
+        setVanillaTracks(list);
+        if (list[0]) setSelectedVanillaPath(list[0].soundPath);
+      })
+      .catch(() => {
+        // ignore if vanilla game files aren't installed locally
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSoundId]);
 
   useEffect(() => {
     if (editorAudioRef.current) {
@@ -172,6 +202,105 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
       onToast(tr(lang, 'อัปเดตรูปแพ็กเพลง MCPE แล้ว', 'Updated MCPE Music pack image'));
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr(lang, 'อัปเดตรูปไม่สำเร็จ', 'Failed to update image'));
+    }
+  };
+
+  const handleSavePackInfo = async () => {
+    const cleanName = packNameDraft.trim();
+    if (!cleanName) {
+      onToast(tr(lang, 'กรุณาระบุชื่อแพ็กเพลง', 'Please enter a pack name'));
+      return;
+    }
+    setSavingPackMeta(true);
+    try {
+      const res = await window.peadded.setMcpeMusicPackInfo(cleanName, packDescDraft);
+      setMusicState(res.musicState);
+      setPackNameDraft(res.musicState.packName);
+      setPackDescDraft(res.musicState.packDescription || '');
+      onStateRefresh(res.state);
+      onToast(
+        tr(
+          lang,
+          `บันทึกชื่อแพ็ก "${res.musicState.packName}" แล้ว`,
+          `Updated pack name to "${res.musicState.packName}"`,
+        ),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'บันทึกชื่อแพ็กไม่สำเร็จ', 'Failed to rename pack'));
+    } finally {
+      setSavingPackMeta(false);
+    }
+  };
+
+  const handleToggleVanillaPreview = async (soundPath: string) => {
+    const previewKey = `vanilla:${soundPath}`;
+    if (previewingSavedId === previewKey) {
+      stopSavedPreview();
+      return;
+    }
+    stopSavedPreview();
+    editorAudioRef.current?.pause();
+    setIsPlaying(false);
+
+    const bytes = await window.peadded.readMcpeVanillaAudio(soundPath);
+    if (!bytes) {
+      onToast(tr(lang, 'ไม่พบไฟล์เพลงต้นฉบับในตัวเกม', 'Original game audio file not found'));
+      return;
+    }
+    const copy = new Uint8Array(bytes);
+    const url = URL.createObjectURL(new Blob([copy], { type: 'audio/ogg' }));
+    savedUrlRef.current = url;
+    const audio = new Audio(url);
+    audio.onended = () => setPreviewingSavedId(null);
+    savedAudioRef.current = audio;
+    setPreviewingSavedId(previewKey);
+    void audio.play();
+  };
+
+  const handleLoadVanillaForEdit = async (track: VanillaMusicTrackOption) => {
+    setLoadingCurrentAudio(true);
+    try {
+      const bytes = await window.peadded.readMcpeVanillaAudio(track.soundPath);
+      if (!bytes) {
+        onToast(tr(lang, 'ไม่พบไฟล์เพลงต้นฉบับในตัวเกม', 'Original game audio file not found'));
+        return;
+      }
+      stopSavedPreview();
+      editorAudioRef.current?.pause();
+      setIsPlaying(false);
+      if (editorUrlRef.current) URL.revokeObjectURL(editorUrlRef.current);
+
+      const copy = new Uint8Array(bytes);
+      const decoded = await decodeAudioBytes(copy);
+      const wave = extractWaveformPeaks(decoded, 128);
+      const url = URL.createObjectURL(new Blob([copy], { type: 'audio/ogg' }));
+      editorUrlRef.current = url;
+      const audio = new Audio(url);
+      audio.volume = Math.max(0, Math.min(1, volume));
+      audio.onended = () => setIsPlaying(false);
+      editorAudioRef.current = audio;
+
+      setRawBytes(copy);
+      setPickedName(track.fileName);
+      setPickedSize(copy.byteLength);
+      setPeaks(wave);
+      setDuration(decoded.duration);
+      setTrimStart(0);
+      setTrimEnd(decoded.duration);
+      setFadeIn(0);
+      setFadeOut(0);
+      setCurrentTime(0);
+      onToast(
+        tr(
+          lang,
+          `โหลดเพลงปัจจุบันของเกม "${track.label}" (${track.fileName}) เข้าสู่ตัวแก้ไขแล้ว`,
+          `Loaded current game track "${track.label}" (${track.fileName}) into editor`,
+        ),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr(lang, 'โหลดเพลงปัจจุบันไม่สำเร็จ', 'Failed to load current track'));
+    } finally {
+      setLoadingCurrentAudio(false);
     }
   };
 
@@ -453,6 +582,12 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
   };
 
   const replacedCount = musicState?.replacements.length || 0;
+  const packMetaDirty =
+    Boolean(musicState) &&
+    (packNameDraft.trim() !== (musicState?.packName || '').trim() ||
+      packDescDraft.trim() !== (musicState?.packDescription || '').trim());
+  const activeVanillaTrack =
+    vanillaTracks.find((t) => t.soundPath === selectedVanillaPath) || vanillaTracks[0] || null;
 
   return (
     <div className="page-wrap">
@@ -553,6 +688,63 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
       </div>
 
       <div className="card-compact" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* Editable Pack Name & Description */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(180px, 1fr) minmax(200px, 1.3fr) auto',
+            gap: 8,
+            alignItems: 'end',
+            paddingBottom: 10,
+            borderBottom: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div className="field">
+            <label className="field-label" style={{ fontSize: 11.5 }}>
+              {tr(lang, 'ชื่อแพ็กเพลง (Pack Name)', 'Music Pack Name')}
+            </label>
+            <input
+              className="input"
+              style={{ height: 32, fontSize: 12.5 }}
+              value={packNameDraft}
+              onChange={(e) => setPackNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleSavePackInfo();
+              }}
+              placeholder="PEADDED MCPE Music Studio"
+            />
+          </div>
+          <div className="field">
+            <label className="field-label" style={{ fontSize: 11.5 }}>
+              {tr(lang, 'คำอธิบายแพ็ก (ไม่บังคับ)', 'Pack Description (Optional)')}
+            </label>
+            <input
+              className="input"
+              style={{ height: 32, fontSize: 12.5 }}
+              value={packDescDraft}
+              onChange={(e) => setPackDescDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleSavePackInfo();
+              }}
+              placeholder={tr(lang, 'แพ็กแทนที่เพลงในเกม Minecraft Bedrock', 'Custom Minecraft Bedrock music pack')}
+            />
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm ${packMetaDirty ? 'btn-primary' : ''}`}
+            style={{ height: 32 }}
+            disabled={savingPackMeta || !packNameDraft.trim()}
+            onClick={() => void handleSavePackInfo()}
+          >
+            {savingPackMeta ? (
+              <Loader2 size={13} strokeWidth={1.75} className="spin" />
+            ) : (
+              <Save size={13} strokeWidth={1.75} />
+            )}
+            <span>{tr(lang, 'บันทึกชื่อแพ็ก', 'Save Name')}</span>
+          </button>
+        </div>
+
         <div
           style={{
             display: 'flex',
@@ -804,7 +996,7 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                 </div>
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {selectedReplacement && (
+                  {selectedReplacement ? (
                     <>
                       <button
                         type="button"
@@ -812,7 +1004,7 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                         onClick={() => void handleLoadSavedForEdit(selectedSlot.id)}
                       >
                         <Pencil size={13} strokeWidth={1.75} />
-                        <span>{tr(lang, 'แก้ไขเพลงนี้', 'Edit Saved')}</span>
+                        <span>{tr(lang, 'แก้ไขเพลงปัจจุบัน', 'Edit Current Track')}</span>
                       </button>
                       <button
                         type="button"
@@ -825,13 +1017,78 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                         <span>{tr(lang, 'Reset เพลงนี้', 'Reset Track')}</span>
                       </button>
                     </>
+                  ) : (
+                    activeVanillaTrack && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void handleToggleVanillaPreview(activeVanillaTrack.soundPath)}
+                        >
+                          {previewingSavedId === `vanilla:${activeVanillaTrack.soundPath}` ? (
+                            <Pause size={13} strokeWidth={1.75} />
+                          ) : (
+                            <Play size={13} strokeWidth={1.75} />
+                          )}
+                          <span>{tr(lang, 'ฟังเพลงเดิม', 'Listen Vanilla')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={loadingCurrentAudio}
+                          onClick={() => void handleLoadVanillaForEdit(activeVanillaTrack)}
+                        >
+                          {loadingCurrentAudio ? (
+                            <Loader2 size={13} strokeWidth={1.75} className="spin" />
+                          ) : (
+                            <Pencil size={13} strokeWidth={1.75} />
+                          )}
+                          <span>{tr(lang, 'แก้ไขเพลงปัจจุบัน (จากเกม)', 'Edit Current (Vanilla)')}</span>
+                        </button>
+                      </>
+                    )
                   )}
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => void handlePickAudio()}>
                     <FolderOpen size={14} strokeWidth={1.75} />
-                    <span>{tr(lang, 'เลือกไฟล์เพลง (.mp3/.ogg/.wav)', 'Pick Audio (.mp3/.ogg/.wav)')}</span>
+                    <span>{tr(lang, 'เลือกไฟล์เพลงใหม่ (.mp3/.ogg/.wav)', 'Pick New Audio')}</span>
                   </button>
                 </div>
               </div>
+
+              {vanillaTracks.length > 1 && !selectedReplacement && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'var(--bg-surface-2)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                    {tr(
+                      lang,
+                      `เพลงปัจจุบันในเกม (${vanillaTracks.length} เพลง):`,
+                      `Current In-Game Tracks (${vanillaTracks.length}):`,
+                    )}
+                  </span>
+                  <select
+                    className="select"
+                    style={{ height: 30, fontSize: 12, flex: 1, minWidth: 180 }}
+                    value={selectedVanillaPath}
+                    onChange={(e) => setSelectedVanillaPath(e.target.value)}
+                  >
+                    {vanillaTracks.map((vt) => (
+                      <option key={vt.soundPath} value={vt.soundPath}>
+                        {vt.label} ({vt.fileName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {rawBytes ? (
                 <>
@@ -844,7 +1101,7 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                       flexWrap: 'wrap',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
                       <button type="button" className="btn btn-primary" onClick={toggleEditorPlay}>
                         {isPlaying ? (
                           <Pause size={15} strokeWidth={1.75} />
@@ -857,9 +1114,15 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                             : tr(lang, 'เล่นตัวอย่าง', 'Play')}
                         </span>
                       </button>
-                      <div>
-                        <div style={{ fontSize: 13.5, fontWeight: 600 }}>{pickedName}</div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <input
+                          className="input"
+                          style={{ height: 30, fontSize: 13, fontWeight: 600, maxWidth: 300 }}
+                          value={pickedName}
+                          onChange={(e) => setPickedName(e.target.value)}
+                          placeholder={tr(lang, 'ชื่อไฟล์เพลง', 'Track filename')}
+                        />
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
                           {formatBytes(pickedSize)} · {tr(lang, 'ช่วงที่เลือก', 'Range')}{' '}
                           {formatDuration(trimStart)} – {formatDuration(trimEnd)} (
                           {formatDuration(Math.max(0, trimEnd - trimStart))})
@@ -1050,15 +1313,48 @@ export function McpeMusicMode({ lang, onStateRefresh, onToast }: McpeMusicModePr
                       'Supports .mp3, .ogg, and .wav. Trim, adjust gain, auto-encode to 44.1kHz Ogg Vorbis, and Reset back to Vanilla anytime.',
                     )}
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ marginTop: 6 }}
-                    onClick={() => void handlePickAudio()}
-                  >
-                    <FolderOpen size={15} strokeWidth={1.75} />
-                    <span>{tr(lang, 'เลือกไฟล์เพลง', 'Pick Audio File')}</span>
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 6 }}>
+                    {selectedReplacement ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleLoadSavedForEdit(selectedSlot.id)}
+                      >
+                        <Pencil size={15} strokeWidth={1.75} />
+                        <span>{tr(lang, 'แก้ไขเพลงปัจจุบัน', 'Edit Current Track')}</span>
+                      </button>
+                    ) : (
+                      activeVanillaTrack && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={loadingCurrentAudio}
+                          onClick={() => void handleLoadVanillaForEdit(activeVanillaTrack)}
+                        >
+                          {loadingCurrentAudio ? (
+                            <Loader2 size={15} strokeWidth={1.75} className="spin" />
+                          ) : (
+                            <Pencil size={15} strokeWidth={1.75} />
+                          )}
+                          <span>
+                            {tr(
+                              lang,
+                              `แก้ไขเพลงปัจจุบัน (${activeVanillaTrack.label})`,
+                              `Edit Current (${activeVanillaTrack.label})`,
+                            )}
+                          </span>
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handlePickAudio()}
+                    >
+                      <FolderOpen size={15} strokeWidth={1.75} />
+                      <span>{tr(lang, 'เลือกไฟล์เพลงใหม่', 'Pick New Audio File')}</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </>

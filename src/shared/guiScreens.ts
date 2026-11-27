@@ -1,4 +1,10 @@
-import type { AppLanguage, GuiTextAlign, GuiTextDirection } from './types';
+import type {
+  AppLanguage,
+  AvatarFrameStyle,
+  AvatarNamePosition,
+  GuiTextAlign,
+  GuiTextDirection,
+} from './types';
 import type { BilingualText } from './i18n';
 import { pickText } from './i18n';
 
@@ -285,6 +291,17 @@ export interface GuiWidgetLayout {
   textDirection?: GuiTextDirection;
   fontType?: string;
   buttons?: GuiButtonItem[];
+  // Grid customization (Mount Storage Grid, Inventory, Chest, Workstations)
+  gridCols?: number;
+  gridRows?: number;
+  gridCustomStyle?: boolean;
+  gridSlotSize?: number;
+  gridSlotGap?: number;
+  // Character & Profile (avatar) customization
+  avatarShowFrame?: boolean;
+  avatarFrameStyle?: AvatarFrameStyle;
+  avatarNamePosition?: AvatarNamePosition;
+  avatarUseLiveName?: boolean;
 }
 
 export interface GuiScreenLayout {
@@ -355,10 +372,10 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         h: 15,
         opacity: 1,
         visible: true,
-        text: 'NomeDesu UI',
+        text: 'GrangGlamTud UI',
         subtitle: 'v1.0.0 · PEADDED Creator',
         textAlign: 'left',
-        sampleTextI18n: { th: 'NomeDesu UI', en: 'NomeDesu UI' },
+        sampleTextI18n: { th: 'GrangGlamTud UI', en: 'GrangGlamTud UI' },
         sampleSubtitleI18n: { th: 'v1.0.0 · PEADDED Creator', en: 'v1.0.0 · PEADDED Creator' },
       },
       {
@@ -400,6 +417,11 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         opacity: 0.95,
         visible: true,
         text: 'Steve',
+        textAlign: 'center',
+        avatarShowFrame: true,
+        avatarFrameStyle: 'accent',
+        avatarNamePosition: 'bottom',
+        avatarUseLiveName: true,
         sampleTextI18n: { th: 'สตีฟ (ผู้เล่น)', en: 'Steve' },
       },
       {
@@ -670,6 +692,11 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         opacity: 0.95,
         visible: true,
         text: 'สกิน',
+        textAlign: 'center',
+        avatarShowFrame: true,
+        avatarFrameStyle: 'accent',
+        avatarNamePosition: 'bottom',
+        avatarUseLiveName: true,
         sampleTextI18n: { th: 'สกิน', en: 'Skin' },
       },
       {
@@ -1136,6 +1163,8 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         opacity: 0.95,
         visible: true,
         text: 'ช่องเก็บของ (15 ช่อง)',
+        gridCols: 5,
+        gridRows: 3,
         sampleTextI18n: { th: 'ช่องเก็บของ (15 ช่อง)', en: 'Chest Slots (15)' },
       },
       {
@@ -1150,6 +1179,8 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         opacity: 0.95,
         visible: true,
         text: 'กระเป๋าผู้เล่น',
+        gridCols: 9,
+        gridRows: 3,
         sampleTextI18n: { th: 'กระเป๋าผู้เล่น', en: 'Player Inventory' },
       },
     ],
@@ -1215,10 +1246,10 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         opacity: 0.85,
         visible: true,
         textAlign: 'left',
-        text: 'Alex เข้าร่วมเกมแล้ว|ยินดีต้อนรับสู่ NomeDesu',
+        text: 'Alex เข้าร่วมเกมแล้ว|ยินดีต้อนรับสู่ GrangGlamTud',
         sampleTextI18n: {
-          th: 'Alex เข้าร่วมเกมแล้ว|ยินดีต้อนรับสู่ NomeDesu',
-          en: 'Alex joined the game|Welcome to NomeDesu',
+          th: 'Alex เข้าร่วมเกมแล้ว|ยินดีต้อนรับสู่ GrangGlamTud',
+          en: 'Alex joined the game|Welcome to GrangGlamTud',
         },
       },
       {
@@ -1301,7 +1332,7 @@ export const GUI_SCREEN_CATALOG: GuiScreenMeta[] = [
         text: '[เซิร์ฟเวอร์] พร้อมใช้งาน|Steve: หวัดดี!|Alex: UI สวยมาก',
         sampleTextI18n: {
           th: '[เซิร์ฟเวอร์] พร้อมใช้งาน|Steve: หวัดดี!|Alex: UI สวยมาก',
-          en: '[Server] Ready|Steve: Hello!|Alex: Nice NomeDesu UI',
+          en: '[Server] Ready|Steve: Hello!|Alex: Nice GrangGlamTud UI',
         },
       },
       {
@@ -2449,6 +2480,24 @@ export function getWidgetLocalizedLabel(
   return def ? pickText(lang, def.labelI18n) : widget.label;
 }
 
+export function getDefaultGridDims(
+  screenId: GuiScreenId,
+  widgetId: string,
+): { cols: number; rows: number } {
+  const meta = getScreenMeta(screenId);
+  const def = meta.defaultWidgets.find((w) => w.id === widgetId);
+  if (def?.gridCols && def?.gridRows) {
+    return { cols: def.gridCols, rows: def.gridRows };
+  }
+  if (widgetId === 'horse_chest') return { cols: 5, rows: 3 };
+  if (widgetId === 'recipe_book' || widgetId === 'recipe_book_3x3') return { cols: 5, rows: 4 };
+  if (widgetId === 'player_inventory') return { cols: 9, rows: 4 };
+  if (widgetId === 'store_grid') return { cols: 4, rows: 2 };
+  if (widgetId === 'stonecutter_top') return { cols: 4, rows: 3 };
+  if (meta.uiProfile === 'pocket') return { cols: 5, rows: 4 };
+  return { cols: 9, rows: 3 };
+}
+
 export function getWidgetLocalizedText(
   screenId: GuiScreenId,
   widget: GuiWidgetLayout,
@@ -2456,11 +2505,16 @@ export function getWidgetLocalizedText(
 ): string {
   const def = getWidgetDef(screenId, widget.id);
   const current = widget.text;
-  if (!def?.sampleTextI18n) return current || getWidgetLocalizedLabel(screenId, widget, lang);
+  // Explicitly empty string means the user cleared it so they can type freely!
+  if (current === '') return '';
+  if (!def?.sampleTextI18n) {
+    return current !== undefined ? current : getWidgetLocalizedLabel(screenId, widget, lang);
+  }
   if (
-    !current ||
+    current === undefined ||
     current === def.sampleTextI18n.th ||
     current === def.sampleTextI18n.en ||
+    current === 'NomeDesu UI' ||
     current === 'Tip: ขยับตำแหน่งองค์ประกอบทุกหน้าได้ด้วยเมาส์ใน PEADDED'
   ) {
     return pickText(lang, def.sampleTextI18n);
@@ -2546,6 +2600,15 @@ function toPlainWidget(def: GuiWidgetDefaultDef, lang: AppLanguage = 'en'): GuiW
     textAlign: def.textAlign,
     textDirection: def.textDirection,
     fontType: def.fontType,
+    ...(def.gridCols !== undefined ? { gridCols: def.gridCols } : {}),
+    ...(def.gridRows !== undefined ? { gridRows: def.gridRows } : {}),
+    ...(def.gridCustomStyle !== undefined ? { gridCustomStyle: def.gridCustomStyle } : {}),
+    ...(def.gridSlotSize !== undefined ? { gridSlotSize: def.gridSlotSize } : {}),
+    ...(def.gridSlotGap !== undefined ? { gridSlotGap: def.gridSlotGap } : {}),
+    ...(def.avatarShowFrame !== undefined ? { avatarShowFrame: def.avatarShowFrame } : {}),
+    ...(def.avatarFrameStyle !== undefined ? { avatarFrameStyle: def.avatarFrameStyle } : {}),
+    ...(def.avatarNamePosition !== undefined ? { avatarNamePosition: def.avatarNamePosition } : {}),
+    ...(def.avatarUseLiveName !== undefined ? { avatarUseLiveName: def.avatarUseLiveName } : {}),
     ...(buttons ? { buttons } : {}),
   };
 }

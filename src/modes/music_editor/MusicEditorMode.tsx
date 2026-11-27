@@ -45,23 +45,23 @@ const SLOTS: Array<{
 }> = [
   {
     id: 'custom.music.0',
-    label: { th: 'ช่องเพลง NomeDesu 0 (custom.music.0)', en: 'NomeDesu Slot 0 (custom.music.0)' },
-    hint: { th: 'เพลงหลักของเครื่องเล่น NomeDesu', en: 'Primary track in NomeDesu player' },
+    label: { th: 'ช่องเพลง GrangGlamTud 0 (custom.music.0)', en: 'GrangGlamTud Slot 0 (custom.music.0)' },
+    hint: { th: 'เพลงหลักของเครื่องเล่น GrangGlamTud', en: 'Primary track in GrangGlamTud player' },
   },
   {
     id: 'custom.music.1',
-    label: { th: 'ช่องเพลง NomeDesu 1 (custom.music.1)', en: 'NomeDesu Slot 1 (custom.music.1)' },
-    hint: { th: 'เพลงที่ 2 ในเครื่องเล่น NomeDesu', en: 'Second track in NomeDesu player' },
+    label: { th: 'ช่องเพลง GrangGlamTud 1 (custom.music.1)', en: 'GrangGlamTud Slot 1 (custom.music.1)' },
+    hint: { th: 'เพลงที่ 2 ในเครื่องเล่น GrangGlamTud', en: 'Second track in GrangGlamTud player' },
   },
   {
     id: 'custom.music.2',
-    label: { th: 'ช่องเพลง NomeDesu 2 (custom.music.2)', en: 'NomeDesu Slot 2 (custom.music.2)' },
-    hint: { th: 'เพลงที่ 3 ในเครื่องเล่น NomeDesu', en: 'Third track in NomeDesu player' },
+    label: { th: 'ช่องเพลง GrangGlamTud 2 (custom.music.2)', en: 'GrangGlamTud Slot 2 (custom.music.2)' },
+    hint: { th: 'เพลงที่ 3 ในเครื่องเล่น GrangGlamTud', en: 'Third track in GrangGlamTud player' },
   },
   {
     id: 'custom.music.3',
-    label: { th: 'ช่องเพลง NomeDesu 3 (custom.music.3)', en: 'NomeDesu Slot 3 (custom.music.3)' },
-    hint: { th: 'เพลงที่ 4 ในเครื่องเล่น NomeDesu', en: 'Fourth track in NomeDesu player' },
+    label: { th: 'ช่องเพลง GrangGlamTud 3 (custom.music.3)', en: 'GrangGlamTud Slot 3 (custom.music.3)' },
+    hint: { th: 'เพลงที่ 4 ในเครื่องเล่น GrangGlamTud', en: 'Fourth track in GrangGlamTud player' },
   },
   {
     id: 'music.menu',
@@ -75,6 +75,15 @@ const SLOTS: Array<{
   },
 ];
 
+const ALL_SLOT_IDS: MusicSlotId[] = SLOTS.map((s) => s.id);
+const STUDIO_SLOT_IDS: MusicSlotId[] = [
+  'custom.music.0',
+  'custom.music.1',
+  'custom.music.2',
+  'custom.music.3',
+];
+const GAME_SLOT_IDS: MusicSlotId[] = ['music.menu', 'music.game'];
+
 export function MusicEditorMode({
   lang,
   projects,
@@ -85,7 +94,7 @@ export function MusicEditorMode({
   onToast,
 }: MusicEditorModeProps) {
   const [choice, setChoice] = useState<'ask' | 'replace' | 'keep'>('ask');
-  const [slot, setSlot] = useState<MusicSlotId>('custom.music.0');
+  const [selectedSlots, setSelectedSlots] = useState<MusicSlotId[]>(['custom.music.0']);
   const [pickedName, setPickedName] = useState<string>('');
   const [pickedSize, setPickedSize] = useState<number>(0);
   const [rawBytes, setRawBytes] = useState<Uint8Array | null>(null);
@@ -172,7 +181,7 @@ export function MusicEditorMode({
     setCurrentTime(0);
     if (opts?.volume !== undefined) setVolume(opts.volume);
     if (opts?.loop !== undefined) setLoop(opts.loop);
-    if (opts?.slot !== undefined) setSlot(opts.slot);
+    if (opts?.slot !== undefined) setSelectedSlots([opts.slot]);
     if (opts?.editingFromSlot !== undefined) setEditingSlot(opts.editingFromSlot);
   };
 
@@ -332,8 +341,20 @@ export function MusicEditorMode({
     if (el) el.currentTime = clamped;
   };
 
+  const toggleSlotSelection = (id: MusicSlotId) => {
+    setSelectedSlots((prev) => {
+      if (prev.includes(id)) {
+        // Keep at least 1 slot selected
+        return prev.length > 1 ? prev.filter((x) => x !== id) : prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const allSlotsSelected = selectedSlots.length === ALL_SLOT_IDS.length;
+
   const handleSaveTrack = async () => {
-    if (!activeProject || !rawBytes) return;
+    if (!activeProject || !rawBytes || selectedSlots.length === 0) return;
     setConverting(true);
     setProgressPct(5);
     setProgressText(tr(lang, 'เริ่มเตรียมไฟล์...', 'Preparing audio...'));
@@ -357,10 +378,13 @@ export function MusicEditorMode({
         },
       );
 
+      const primarySlot = selectedSlots[0];
       const res = await window.peadded.saveProjectMusic({
         projectId: activeProject.id,
-        slot,
-        previousSlot: editingSlot && editingSlot !== slot ? editingSlot : undefined,
+        slot: primarySlot,
+        slots: selectedSlots,
+        previousSlot:
+          editingSlot && !selectedSlots.includes(editingSlot) ? editingSlot : undefined,
         fileName: pickedName.trim() || 'custom_track.ogg',
         oggBytes: converted.oggBytes,
         durationSec: converted.durationSec,
@@ -372,10 +396,16 @@ export function MusicEditorMode({
       onStateRefresh(res.state);
       const wasEditing = editingSlot !== null;
       setEditingSlot(null);
+      const slotDesc =
+        selectedSlots.length === ALL_SLOT_IDS.length
+          ? tr(lang, `ทุกช่องทั้งหมด (${selectedSlots.length} ช่อง)`, `all ${selectedSlots.length} slots`)
+          : selectedSlots.length === 1
+            ? selectedSlots[0]
+            : tr(lang, `${selectedSlots.length} ช่องที่เลือก`, `${selectedSlots.length} selected slots`);
       onToast(
         wasEditing
-          ? tr(lang, `บันทึกการแก้ไขเพลงในช่อง ${slot} แล้ว`, `Saved changes to track in slot ${slot}`)
-          : tr(lang, `แทนที่เพลงในช่อง ${slot} แล้ว`, `Replaced music in slot ${slot}`),
+          ? tr(lang, `บันทึกการแก้ไขเพลงลง ${slotDesc} แล้ว`, `Saved track changes to ${slotDesc}`)
+          : tr(lang, `แทนที่เพลงลง ${slotDesc} แล้ว`, `Applied music to ${slotDesc}`),
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr(lang, 'บันทึกเพลงไม่สำเร็จ', 'Failed to save track'));
@@ -605,27 +635,98 @@ export function MusicEditorMode({
       {choice === 'replace' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12, alignItems: 'end' }}>
-              <div className="field">
-                <label className="field-label">
-                  {tr(lang, 'ช่องเพลงปลายทางในแพ็ก', 'Target Music Slot')}
-                </label>
-                <select
-                  className="select"
-                  value={slot}
-                  onChange={(e) => setSlot(e.target.value as MusicSlotId)}
-                >
-                  {SLOTS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {pickText(lang, s.label)} — {pickText(lang, s.hint)}
-                    </option>
-                  ))}
-                </select>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="field-label" style={{ margin: 0 }}>
+                    {tr(
+                      lang,
+                      `เลือกช่องที่จะใส่เพลงนี้ (${selectedSlots.length}/${SLOTS.length} ช่อง)`,
+                      `Target Music Slots (${selectedSlots.length}/${SLOTS.length} selected)`,
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${allSlotsSelected ? 'btn-primary' : ''}`}
+                    style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+                    onClick={() =>
+                      setSelectedSlots(allSlotsSelected ? ['custom.music.0'] : [...ALL_SLOT_IDS])
+                    }
+                  >
+                    {allSlotsSelected
+                      ? tr(lang, '✓ ใส่ทุกอันทั้งหมด (All)', '✓ Apply to All Slots')
+                      : tr(lang, 'เอาเพลงนี้ใส่ทุกอันเลย (ทั้งหมด)', 'Apply to All Slots')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                    onClick={() => setSelectedSlots([...STUDIO_SLOT_IDS])}
+                  >
+                    {tr(lang, 'เฉพาะ GrangGlamTud (0–3)', 'Studio Slots (0–3)')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                    onClick={() => setSelectedSlots([...GAME_SLOT_IDS])}
+                  >
+                    {tr(lang, 'เฉพาะเพลงเกม (Menu + Game)', 'Game Music (Menu + Game)')}
+                  </button>
+                </div>
+
+                <button type="button" className="btn btn-primary" onClick={() => void handlePickAudio()}>
+                  <FolderOpen size={15} strokeWidth={1.75} />
+                  <span>{tr(lang, 'เลือกไฟล์เพลง (.mp3/.ogg/.wav)', 'Pick Audio (.mp3/.ogg/.wav)')}</span>
+                </button>
               </div>
-              <button type="button" className="btn btn-primary" onClick={() => void handlePickAudio()}>
-                <FolderOpen size={15} strokeWidth={1.75} />
-                <span>{tr(lang, 'เลือกไฟล์เพลง (.mp3/.ogg/.wav)', 'Pick Audio (.mp3/.ogg/.wav)')}</span>
-              </button>
+
+              <div className="music-slot-grid">
+                {SLOTS.map((s) => {
+                  const checked = selectedSlots.includes(s.id);
+                  const existing = activeProject?.tracks.find((t) => t.slot === s.id);
+                  return (
+                    <label
+                      key={s.id}
+                      className={`music-slot-card ${checked ? 'active' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSlotSelection(s.id)}
+                        style={{ marginTop: 2, accentColor: 'var(--accent)', flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                            {pickText(lang, s.label)}
+                          </span>
+                          {existing && (
+                            <span
+                              className="tag tag-success"
+                              style={{ fontSize: 10, padding: '0 5px', maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}
+                              title={existing.fileName}
+                            >
+                              {existing.fileName}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                          {pickText(lang, s.hint)}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
 
             {editingSlot && (
@@ -840,8 +941,16 @@ export function MusicEditorMode({
                     ) : (
                       <span>
                         {editingSlot
-                          ? tr(lang, 'บันทึกการแก้ไขเพลง (.ogg)', 'Save Track Changes (.ogg)')
-                          : tr(lang, 'แทนที่เพลงในโปรเจกต์ (.ogg)', 'Replace Track in Project (.ogg)')}
+                          ? allSlotsSelected
+                            ? tr(lang, `บันทึกการแก้ไขลงทุกช่อง (${selectedSlots.length} ช่อง)`, `Save Changes to All (${selectedSlots.length})`)
+                            : selectedSlots.length > 1
+                              ? tr(lang, `บันทึกการแก้ไขลง ${selectedSlots.length} ช่อง (.ogg)`, `Save Changes to ${selectedSlots.length} Slots (.ogg)`)
+                              : tr(lang, 'บันทึกการแก้ไขเพลง (.ogg)', 'Save Track Changes (.ogg)')
+                          : allSlotsSelected
+                            ? tr(lang, `ใส่เพลงนี้ทุกช่องทั้งหมด (${selectedSlots.length} ช่อง)`, `Apply to All ${selectedSlots.length} Slots (.ogg)`)
+                            : selectedSlots.length > 1
+                              ? tr(lang, `ใส่เพลงลง ${selectedSlots.length} ช่องที่เลือก (.ogg)`, `Apply to ${selectedSlots.length} Slots (.ogg)`)
+                              : tr(lang, 'แทนที่เพลงในโปรเจกต์ (.ogg)', 'Replace Track in Project (.ogg)')}
                       </span>
                     )}
                   </button>

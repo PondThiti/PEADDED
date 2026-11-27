@@ -51,6 +51,12 @@ const api: PeaddedApi = {
 
   getMcpeMusicState: () => ipcRenderer.invoke('mcpeMusic:state'),
   getDiscTextures: () => ipcRenderer.invoke('mcpeMusic:discTextures'),
+  setMcpeMusicPackInfo: (packName: string, packDescription?: string) =>
+    ipcRenderer.invoke('mcpeMusic:setPackInfo', packName, packDescription),
+  getMcpeVanillaTracks: (soundId: string) =>
+    ipcRenderer.invoke('mcpeMusic:vanillaTracks', soundId),
+  readMcpeVanillaAudio: (soundPath: string) =>
+    ipcRenderer.invoke('mcpeMusic:readVanillaAudio', soundPath),
   setMcpeMusicIcon: (iconDataUrl: string | null) =>
     ipcRenderer.invoke('mcpeMusic:setIcon', iconDataUrl),
   saveMcpeMusicTrack: (payload: SaveMcpeTrackPayload) =>

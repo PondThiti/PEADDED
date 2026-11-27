@@ -33,11 +33,14 @@ export type AnimePresetId =
   | 'static_custom';
 
 export type BgMediaType = 'preset' | 'image' | 'gif' | 'video';
+export type BgLoopMode = 'crossfade' | 'pingpong' | 'normal';
 export type OverlayFitMode = 'contain' | 'cover';
 export type GuiButtonStyle = 'glass' | 'solid' | 'minimal';
 export type GuiTextAlign = 'left' | 'center' | 'right';
 export type GuiTextDirection = 'ltr' | 'rtl';
 export type LoadingLogoMode = 'default' | 'image' | 'text' | 'hidden';
+export type AvatarNamePosition = 'top' | 'bottom' | 'left' | 'right' | 'hidden';
+export type AvatarFrameStyle = 'accent' | 'subtle';
 
 export type BuiltinFontType =
   | 'smooth'
@@ -226,6 +229,7 @@ export interface ChatMessage {
   editStatus?: 'pending' | 'applied' | 'declined' | 'undone';
   editUndoId?: string | null;
   editAppliedFiles?: string[];
+  inspectedFiles?: string[];
 }
 
 export interface GuiConfig {
@@ -257,6 +261,9 @@ export interface GuiConfig {
   bgMediaSourceFps?: number;
   bgMediaAutoFrameDuration?: number;
   bgMediaAutoFrameCount?: number;
+  bgLoopMode?: BgLoopMode;
+  uniformGridSlotSize?: number;
+  uniformGridSlotGap?: number;
   customBgDataUrl?: string;
   customAnimEnabled?: boolean;
   customAnimName?: string;
@@ -319,6 +326,7 @@ export interface McpeMusicReplacement {
 
 export interface McpeMusicState {
   packName: string;
+  packDescription?: string;
   installedPath: string | null;
   isInstalledInMinecraft: boolean;
   hasCustomIcon: boolean;
@@ -326,6 +334,12 @@ export interface McpeMusicState {
   iconDataUrl?: string;
   replacements: McpeMusicReplacement[];
   customSoundIds: string[];
+}
+
+export interface VanillaMusicTrackOption {
+  soundPath: string;
+  fileName: string;
+  label: string;
 }
 
 export interface SaveMcpeTrackPayload {
@@ -465,6 +479,7 @@ export interface AppStateSnapshot {
 export interface SaveMusicPayload {
   projectId: string;
   slot: MusicSlotId;
+  slots?: MusicSlotId[];
   previousSlot?: MusicSlotId;
   fileName: string;
   oggBytes: Uint8Array;
@@ -528,6 +543,7 @@ export interface AIChatResponse {
   editTargetDir?: string;
   editTargetLabel?: string;
   proposedEdits?: AIProposedFileEdit[];
+  inspectedFiles?: string[];
 }
 
 export interface PeaddedApi {
@@ -566,6 +582,12 @@ export interface PeaddedApi {
 
   getMcpeMusicState(): Promise<McpeMusicState>;
   getDiscTextures(): Promise<Record<string, string>>;
+  setMcpeMusicPackInfo(
+    packName: string,
+    packDescription?: string,
+  ): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;
+  getMcpeVanillaTracks(soundId: string): Promise<VanillaMusicTrackOption[]>;
+  readMcpeVanillaAudio(soundPath: string): Promise<Uint8Array | null>;
   setMcpeMusicIcon(iconDataUrl: string | null): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;
   saveMcpeMusicTrack(payload: SaveMcpeTrackPayload): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;
   resetMcpeMusicTrack(soundId: string): Promise<{ musicState: McpeMusicState; state: AppStateSnapshot }>;

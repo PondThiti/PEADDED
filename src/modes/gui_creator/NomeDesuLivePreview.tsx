@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   getButtonActionMeta,
+  getDefaultGridDims,
   getScreenMeta,
   getWidgetLocalizedButtons,
   getWidgetLocalizedLabel,
@@ -100,7 +101,13 @@ function round1(n: number): number {
 function preloadImages(urls: string[]): HTMLImageElement[] {
   return urls.map((src) => {
     const img = new Image();
+    img.decoding = 'async';
     img.src = src;
+    if (typeof img.decode === 'function') {
+      void img.decode().catch(() => {
+        // ignore decode warning
+      });
+    }
     return img;
   });
 }
@@ -250,6 +257,7 @@ export function NomeDesuLivePreview({
     let phase = 0;
     let elapsedSec = 0;
     let lastTime = performance.now();
+    let lastReadyBgImg: HTMLImageElement | null = null;
 
     const drawInGameScene = () => {
       const sky = ctx.createLinearGradient(0, 0, 0, height * 0.64);
@@ -299,14 +307,25 @@ export function NomeDesuLivePreview({
         drawInGameScene();
       } else {
         if (hasVideoOrGifBg) {
-          const frameIdx = Math.floor(elapsedSec / bgDur) % bgImages.length;
+          const n = bgImages.length;
+          const usePingPong = config.bgLoopMode === 'pingpong' && n >= 3;
+          const seqLen = usePingPong ? n * 2 - 2 : n;
+          const cycleSec = seqLen * bgDur;
+          const cyclePos = cycleSec > 0 ? (elapsedSec % cycleSec) / bgDur : 0;
+          const rawStep = Math.floor(cyclePos) % seqLen;
+          const frameIdx = usePingPong && rawStep >= n ? seqLen - rawStep : rawStep;
           const img = bgImages[frameIdx];
+          if (img && img.complete && img.naturalWidth > 0) {
+            lastReadyBgImg = img;
+          }
+          const drawImg =
+            (img && img.complete && img.naturalWidth > 0 ? img : null) ||
+            lastReadyBgImg ||
+            (customImg && customImg.complete && customImg.naturalWidth > 0 ? customImg : null);
           ctx.fillStyle = '#0e1117';
           ctx.fillRect(0, 0, width, height);
-          if (img && img.complete && img.naturalWidth > 0) {
-            drawFitted(ctx, img, width, height, 'cover');
-          } else if (customImg && customImg.complete && customImg.naturalWidth > 0) {
-            drawFitted(ctx, customImg, width, height, 'cover');
+          if (drawImg) {
+            drawFitted(ctx, drawImg, width, height, 'cover');
           }
         } else if (customImg && customImg.complete && customImg.naturalWidth > 0) {
           drawFitted(ctx, customImg, width, height, 'cover');
@@ -392,6 +411,7 @@ export function NomeDesuLivePreview({
     bgStaticUrl,
     config.accentHex,
     config.animePreset,
+    config.bgLoopMode,
     config.bgMediaType,
     config.blackOverlayAlpha,
     config.customAnimEnabled,
@@ -729,9 +749,10 @@ export function NomeDesuLivePreview({
 
       case 'title': {
         const displayTitle =
-          screenId === 'start_screen' && (!w.text || w.text === 'NomeDesu UI')
-            ? config.packName || 'NomeDesu UI'
-            : items[0];
+          screenId === 'start_screen' &&
+          (w.text === undefined || w.text === 'NomeDesu UI' || w.text === 'GrangGlamTud UI')
+            ? config.packName || 'GrangGlamTud UI'
+            : items[0] ?? '';
 
         // Resolve editable subtitle: NEVER hardcode v1.0.0 · PEADDED Creator on death or other screens!
         let displaySubtitle = '';
@@ -739,7 +760,7 @@ export function NomeDesuLivePreview({
           screenId === 'start_screen' &&
           (w.subtitle === undefined || w.subtitle === 'v1.0.0 · PEADDED Creator');
         if (isStartDefaultSub) {
-          displaySubtitle = `v${config.version.join('.')} · ${config.author || 'NomeDesu UI'}`;
+          displaySubtitle = `v${config.version.join('.')} · ${config.author || 'GrangGlamTud Studio'}`;
         } else {
           displaySubtitle = getWidgetLocalizedSubtitle(screenId, w, lang);
         }
@@ -1246,66 +1267,158 @@ export function NomeDesuLivePreview({
           </div>
         );
 
-      case 'avatar':
+      case 'avatar': {
+        const showFrame = w.avatarShowFrame !== false;
+        const frameStyle = w.avatarFrameStyle || 'accent';
+        const namePos = w.avatarNamePosition || 'bottom';
+        const nameAlign: GuiTextAlign = w.textAlign || 'center';
+        const displayName = items[0] ?? '';
+        const flexDir: React.CSSProperties['flexDirection'] =
+          namePos === 'top'
+            ? 'column-reverse'
+            : namePos === 'left'
+              ? 'row-reverse'
+              : namePos === 'right'
+                ? 'row'
+                : 'column';
+
         return (
-          <div className="widget-inner-avatar" style={{ fontFamily: widgetFont }}>
+          <div
+            className="widget-inner-avatar"
+            style={{
+              fontFamily: widgetFont,
+              direction: dir,
+              flexDirection: flexDir,
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: showFrame ? '6px 8px' : '2px 4px',
+              background: showFrame ? 'rgba(16, 20, 29, 0.76)' : 'transparent',
+              border: showFrame
+                ? frameStyle === 'subtle'
+                  ? '1px solid rgba(255, 255, 255, 0.22)'
+                  : `1px solid ${accent}`
+                : 'none',
+              boxShadow: showFrame && frameStyle === 'accent' ? `inset 0 0 0 1px rgba(255,255,255,0.06)` : 'none',
+            }}
+          >
             <div
               style={{
-                width: 32,
-                height: 32,
+                width: 34,
+                height: 34,
                 borderRadius: 8,
                 background: 'rgba(255,255,255,0.08)',
                 border: `1px solid ${accent}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                flexShrink: 0,
               }}
             >
-              <User size={17} strokeWidth={1.75} color={accent} />
+              <User size={18} strokeWidth={1.75} color={accent} />
             </div>
-            <span style={{ fontSize: 10.5, fontWeight: 600, color: '#e2e8f0' }}>{items[0]}</span>
+            {namePos !== 'hidden' && displayName.length > 0 && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: '#e2e8f0',
+                  textShadow: '0 1px 4px rgba(0,0,0,0.8)',
+                  textAlign: nameAlign,
+                  width: namePos === 'left' || namePos === 'right' ? undefined : '100%',
+                  maxWidth: namePos === 'left' || namePos === 'right' ? '48%' : '100%',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {displayName}
+              </span>
+            )}
           </div>
         );
+      }
 
       case 'grid': {
         const isPocket = screenMeta.uiProfile === 'pocket';
-        const cols = isPocket ? 5 : 9;
-        const cellCount = isPocket ? 15 : 27;
+        const defaultDims = getDefaultGridDims(screenId, w.id);
+        const cols = Math.max(1, Math.min(12, Math.round(w.gridCols || defaultDims.cols)));
+        const rows = Math.max(1, Math.min(8, Math.round(w.gridRows || defaultDims.rows)));
+        const cellCount = cols * rows;
+        const uniformSize = config.uniformGridSlotSize ?? (isPocket ? 22 : 18);
+        const uniformGap = config.uniformGridSlotGap ?? (isPocket ? 3 : 2);
+        const slotPx = w.gridCustomStyle ? (w.gridSlotSize ?? uniformSize) : uniformSize;
+        const gapPx = w.gridCustomStyle ? (w.gridSlotGap ?? uniformGap) : uniformGap;
+        // Scale uniformly relative to stage width (cqw) so EVERY grid on the screen has identical square cells!
+        const slotCqw = Number((Math.max(10, Math.min(34, slotPx)) * 0.255).toFixed(2));
+        const gapCqw = Number((Math.max(0, Math.min(8, gapPx)) * 0.14).toFixed(2));
+        const headerText = localizedText.split('|')[0] ?? '';
+
         return (
           <div className="widget-inner-panel" style={{ fontFamily: widgetFont, direction: dir }}>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 6,
-                marginBottom: 3,
-              }}
-            >
-              <span style={{ fontSize: 10, fontWeight: 600, color: accent, textAlign: align }}>
-                {items[0]}
-              </span>
-              {screenMeta.uiProfile && (
+            {(headerText.length > 0 || screenMeta.uiProfile || w.gridCustomStyle) && (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginBottom: 3,
+                }}
+              >
                 <span
                   style={{
-                    fontSize: 8.5,
-                    fontWeight: 700,
-                    padding: '1px 5px',
-                    borderRadius: 99,
-                    background: isPocket ? 'rgba(34,197,94,0.18)' : 'rgba(59,130,246,0.2)',
-                    color: isPocket ? '#86efac' : '#93c5fd',
-                    border: `1px solid ${isPocket ? 'rgba(34,197,94,0.4)' : 'rgba(59,130,246,0.4)'}`,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    color: accent,
+                    textAlign: align,
+                    flex: 1,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
                   }}
                 >
-                  {isPocket ? 'POCKET' : 'CLASSIC'}
+                  {headerText}
                 </span>
-              )}
-            </div>
+                <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
+                  {w.gridCustomStyle && (
+                    <span
+                      style={{
+                        fontSize: 8,
+                        fontWeight: 700,
+                        padding: '1px 4px',
+                        borderRadius: 99,
+                        background: 'rgba(245,158,11,0.2)',
+                        color: '#fcd34d',
+                        border: '1px solid rgba(245,158,11,0.45)',
+                      }}
+                    >
+                      {cols}×{rows} · {slotPx}px
+                    </span>
+                  )}
+                  {screenMeta.uiProfile && (
+                    <span
+                      style={{
+                        fontSize: 8.5,
+                        fontWeight: 700,
+                        padding: '1px 5px',
+                        borderRadius: 99,
+                        background: isPocket ? 'rgba(34,197,94,0.18)' : 'rgba(59,130,246,0.2)',
+                        color: isPocket ? '#86efac' : '#93c5fd',
+                        border: `1px solid ${isPocket ? 'rgba(34,197,94,0.4)' : 'rgba(59,130,246,0.4)'}`,
+                      }}
+                    >
+                      {isPocket ? 'POCKET' : 'CLASSIC'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
             <div
               className="inv-grid-mock"
               style={{
-                gridTemplateColumns: `repeat(${cols}, 1fr)`,
-                gap: isPocket ? 4 : 2.5,
+                gridTemplateColumns: `repeat(${cols}, ${slotCqw}cqw)`,
+                gridAutoRows: `${slotCqw}cqw`,
+                gap: `${gapCqw}cqw`,
               }}
             >
               {Array.from({ length: cellCount }).map((_, i) => (
@@ -1313,8 +1426,10 @@ export function NomeDesuLivePreview({
                   key={i}
                   className="inv-cell-mock"
                   style={{
-                    borderColor: i === 0 ? accent : 'rgba(255,255,255,0.12)',
-                    borderRadius: isPocket ? 5 : 2,
+                    width: `${slotCqw}cqw`,
+                    height: `${slotCqw}cqw`,
+                    borderColor: i === 0 ? accent : 'rgba(255,255,255,0.14)',
+                    borderRadius: isPocket ? 4 : 2,
                   }}
                 />
               ))}

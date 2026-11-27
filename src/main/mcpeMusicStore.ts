@@ -17,6 +17,7 @@ const PACK_FOLDER_NAME = 'PEADDED_MCPE_Music';
 
 interface PersistedMcpeMusicDb {
   packName: string;
+  packDescription?: string;
   headerUuid: string;
   moduleUuid: string;
   hasCustomIcon: boolean;
@@ -105,6 +106,7 @@ function loadDb(): PersistedMcpeMusicDb {
         : [];
       return {
         packName: parsed.packName || 'PEADDED MCPE Music Studio',
+        packDescription: typeof parsed.packDescription === 'string' ? parsed.packDescription : undefined,
         headerUuid: parsed.headerUuid || crypto.randomUUID(),
         moduleUuid: parsed.moduleUuid || crypto.randomUUID(),
         hasCustomIcon: Boolean(parsed.hasCustomIcon),
@@ -120,6 +122,7 @@ function loadDb(): PersistedMcpeMusicDb {
   }
   return {
     packName: 'PEADDED MCPE Music Studio',
+    packDescription: undefined,
     headerUuid: crypto.randomUUID(),
     moduleUuid: crypto.randomUUID(),
     hasCustomIcon: false,
@@ -148,8 +151,10 @@ function rebuildPackMetadata(db: PersistedMcpeMusicDb): void {
   const manifest = {
     format_version: 2,
     header: {
-      name: db.packName,
-      description: `MCPE Music Replacement Pack (${db.replacements.length} tracks) built with PEADDED v0.3.8`,
+      name: db.packName.trim() || 'PEADDED MCPE Music Studio',
+      description:
+        (db.packDescription && db.packDescription.trim()) ||
+        `MCPE Music Replacement Pack (${db.replacements.length} tracks) built with PEADDED v0.3.9`,
       uuid: db.headerUuid,
       version: [1, 0, 0],
       min_engine_version: [1, 17, 0],
@@ -214,6 +219,7 @@ export function getMcpeMusicState(resourcePacksDir: string): McpeMusicState {
   const isInstalled = fs.existsSync(path.join(installedTarget, 'manifest.json'));
   return {
     packName: db.packName,
+    packDescription: db.packDescription,
     installedPath: isInstalled ? installedTarget : null,
     isInstalledInMinecraft: isInstalled,
     hasCustomIcon: db.hasCustomIcon,
@@ -222,6 +228,36 @@ export function getMcpeMusicState(resourcePacksDir: string): McpeMusicState {
     replacements: db.replacements,
     customSoundIds: db.customSoundIds,
   };
+}
+
+export function setMcpeMusicPackInfo(
+  packName: string,
+  packDescription: string | undefined,
+  resourcePacksDir: string,
+): McpeMusicState {
+  const db = loadDb();
+  const cleanName = packName.trim() || 'PEADDED MCPE Music Studio';
+  db.packName = cleanName;
+  if (packDescription !== undefined) {
+    db.packDescription = packDescription.trim() || undefined;
+  }
+  db.hiddenInProjects = false;
+  saveDb(db);
+  rebuildPackMetadata(db);
+
+  // Sync updated manifest.json to installed pack in Minecraft if already installed
+  const installedTarget = getMinecraftMusicPackPath(resourcePacksDir);
+  if (fs.existsSync(path.join(installedTarget, 'manifest.json'))) {
+    try {
+      fs.copyFileSync(
+        path.join(packBuildDir(), 'manifest.json'),
+        path.join(installedTarget, 'manifest.json'),
+      );
+    } catch {
+      // ignore
+    }
+  }
+  return getMcpeMusicState(resourcePacksDir);
 }
 
 export function setMcpeMusicCustomIcon(

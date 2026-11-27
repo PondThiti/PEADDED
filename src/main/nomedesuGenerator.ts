@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   createDefaultScreenLayouts,
   getButtonActionMeta,
+  getDefaultGridDims,
   getScreenMeta,
   GUI_SCREEN_CATALOG,
   mergeScreenLayouts,
@@ -16,6 +17,9 @@ import {
 } from '../shared/guiScreens';
 import type {
   AnimePresetId,
+  AvatarFrameStyle,
+  AvatarNamePosition,
+  BgLoopMode,
   CustomFontEntry,
   GuiButtonStyle,
   GuiConfig,
@@ -40,8 +44,8 @@ import {
 import { StreamingZipWriter } from './streamingZip';
 
 export const DEFAULT_GUI_CONFIG: GuiConfig = {
-  packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.8',
+  packName: 'My GrangGlamTud Anime UI',
+  description: 'Custom GrangGlamTud Studio resource pack built with PEADDED v0.3.9',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -61,6 +65,9 @@ export const DEFAULT_GUI_CONFIG: GuiConfig = {
   showBackButtonLabel: true,
   hasCustomPackIcon: false,
   bgMediaType: 'preset',
+  bgLoopMode: 'crossfade',
+  uniformGridSlotSize: 18,
+  uniformGridSlotGap: 2,
   customAnimEnabled: false,
   customAnimFrameDuration: 0.05,
   customAnimFit: 'contain',
@@ -563,6 +570,7 @@ function buildFrameChainJson(
   overlayFrameCount: number,
   overlayFrameDuration: number,
   overlayFill: boolean,
+  bgLoopMode: BgLoopMode = 'crossfade',
 ): Record<string, unknown> {
   const safeBgDur = normalizePackFrameDuration(bgFrameDuration, 0.04);
   const safeOvDur = normalizePackFrameDuration(overlayFrameDuration, 0.05);
@@ -573,15 +581,26 @@ function buildFrameChainJson(
     const count = Math.max(2, Math.min(MAX_BG_PACK_FRAMES, Math.round(bgFrameCount)));
     const stackControls: Array<Record<string, unknown>> = [];
     for (let i = 0; i < count; i++) {
-      const nextIdx = (i + 1) % count;
       stackControls.push({
         [`f_${pad3(i)}@nomedesu_background.nomedesu_animation_bg_path`]: {
           $nomedesu_image_frame: `${i}`,
         },
       });
-      anims[`bg_frame_${pad3(i)}@nomedesu_background.nomedesu_animation_bg_anim`] = {
-        $nomedesu_animation_bg_offset: [0, i === 0 ? '0%' : `-${i * 100}%`],
-        next: `@nomedesu_background.bg_frame_${pad3(nextIdx)}`,
+    }
+
+    // Build playback sequence: normal/crossfade plays 0..count-1; pingpong reverses count-2..1 without duplicate endpoints
+    const seqIndices: number[] = [];
+    for (let i = 0; i < count; i++) seqIndices.push(i);
+    if (bgLoopMode === 'pingpong' && count >= 3) {
+      for (let i = count - 2; i >= 1; i--) seqIndices.push(i);
+    }
+
+    for (let s = 0; s < seqIndices.length; s++) {
+      const frameIdx = seqIndices[s];
+      const nextStep = (s + 1) % seqIndices.length;
+      anims[`bg_frame_${pad3(s)}@nomedesu_background.nomedesu_animation_bg_anim`] = {
+        $nomedesu_animation_bg_offset: [0, frameIdx === 0 ? '0%' : `-${frameIdx * 100}%`],
+        next: `@nomedesu_background.bg_frame_${pad3(nextStep)}`,
       };
     }
 
@@ -1160,81 +1179,142 @@ function buildPaperDollCardControls(
   useLivePlayerName: boolean,
   bodyFont: string,
   accentColorVal: unknown,
+  options?: {
+    showFrame?: boolean;
+    frameStyle?: AvatarFrameStyle;
+    namePosition?: AvatarNamePosition;
+    textAlign?: GuiTextAlign;
+  },
 ): Array<Record<string, unknown>> {
-  return [
-    {
+  const showFrame = options?.showFrame !== false;
+  const frameTexture =
+    options?.frameStyle === 'subtle'
+      ? 'nomedesu_res/nomedesu_button/panel_card'
+      : 'nomedesu_res/nomedesu_button/panel_accent_card';
+  const namePos: AvatarNamePosition = options?.namePosition || 'bottom';
+  const nameAlign: GuiTextAlign = options?.textAlign || 'center';
+  const nameAnchor = resolveAnchorForAlign(nameAlign);
+
+  const controls: Array<Record<string, unknown>> = [];
+
+  if (showFrame) {
+    controls.push({
       'card_bg@nomedesu_common.empty_image': {
         size: ['100%', '100%'],
-        texture: 'nomedesu_res/nomedesu_button/panel_accent_card',
+        texture: frameTexture,
         layer: 1,
       },
-    },
-    {
-      viewer_panel: {
-        type: 'input_panel',
-        anchor_from: 'top_middle',
-        anchor_to: 'top_middle',
-        offset: [0, 4],
-        size: ['100% - 8px', '100% - 24px'],
-        gesture_tracking_button: 'button.turn_doll',
-        tts_ignore_count: true,
-        layer: 2,
-        button_mappings: [
-          {
-            from_button_id: 'button.menu_select',
-            to_button_id: 'button.turn_doll',
-            mapping_type: 'pressed',
-            button_up_right_of_first_refusal: true,
+    });
+  }
+
+  let viewerAnchor: string = 'top_middle';
+  let viewerOffset: [number | string, number | string] = [0, 4];
+  let viewerSize: [number | string, number | string] = ['100% - 8px', '100% - 24px'];
+
+  if (namePos === 'top') {
+    viewerAnchor = 'bottom_middle';
+    viewerOffset = [0, -4];
+    viewerSize = ['100% - 8px', '100% - 24px'];
+  } else if (namePos === 'left') {
+    viewerAnchor = 'right_middle';
+    viewerOffset = [-4, 0];
+    viewerSize = ['58% - 6px', '100% - 8px'];
+  } else if (namePos === 'right') {
+    viewerAnchor = 'left_middle';
+    viewerOffset = [4, 0];
+    viewerSize = ['58% - 6px', '100% - 8px'];
+  } else if (namePos === 'hidden') {
+    viewerAnchor = 'center';
+    viewerOffset = [0, 0];
+    viewerSize = ['100% - 8px', '100% - 8px'];
+  }
+
+  controls.push({
+    viewer_panel: {
+      type: 'input_panel',
+      anchor_from: viewerAnchor,
+      anchor_to: viewerAnchor,
+      offset: viewerOffset,
+      size: viewerSize,
+      gesture_tracking_button: 'button.turn_doll',
+      tts_ignore_count: true,
+      layer: 2,
+      button_mappings: [
+        {
+          from_button_id: 'button.menu_select',
+          to_button_id: 'button.turn_doll',
+          mapping_type: 'pressed',
+          button_up_right_of_first_refusal: true,
+        },
+      ],
+      controls: [
+        {
+          paper_doll_renderer: {
+            type: 'custom',
+            renderer: 'paper_doll_renderer',
+            camera_tilt_degrees: -8,
+            starting_rotation: 24,
+            rotation: 'gesture_x',
+            anchor_from: 'center',
+            anchor_to: 'center',
+            size: ['100%', '100%'],
+            layer: 3,
+            bindings: [
+              {
+                binding_type: 'view',
+                source_control_name: 'viewer_panel',
+                source_property_name: '#gesture_delta_source',
+                target_property_name: '#gesture_delta_source',
+              },
+              {
+                binding_type: 'view',
+                source_control_name: 'viewer_panel',
+                source_property_name: '#gesture_mouse_delta_x',
+                target_property_name: '#gesture_mouse_delta_x',
+              },
+            ],
           },
-        ],
-        controls: [
-          {
-            paper_doll_renderer: {
-              type: 'custom',
-              renderer: 'paper_doll_renderer',
-              camera_tilt_degrees: -8,
-              starting_rotation: 24,
-              rotation: 'gesture_x',
-              anchor_from: 'center',
-              anchor_to: 'center',
-              size: ['100%', '100%'],
-              layer: 3,
-              bindings: [
-                {
-                  binding_type: 'view',
-                  source_control_name: 'viewer_panel',
-                  source_property_name: '#gesture_delta_source',
-                  target_property_name: '#gesture_delta_source',
-                },
-                {
-                  binding_type: 'view',
-                  source_control_name: 'viewer_panel',
-                  source_property_name: '#gesture_mouse_delta_x',
-                  target_property_name: '#gesture_mouse_delta_x',
-                },
-              ],
-            },
-          },
-        ],
-      },
+        },
+      ],
     },
-    {
+  });
+
+  if (namePos !== 'hidden') {
+    let stripAnchor: string = 'bottom_middle';
+    let stripOffset: [number | string, number | string] = [0, -4];
+    let stripSize: [number | string, number | string] = ['100% - 8px', 16];
+
+    if (namePos === 'top') {
+      stripAnchor = 'top_middle';
+      stripOffset = [0, 4];
+      stripSize = ['100% - 8px', 16];
+    } else if (namePos === 'left') {
+      stripAnchor = 'left_middle';
+      stripOffset = [4, 0];
+      stripSize = ['42% - 4px', '100% - 8px'];
+    } else if (namePos === 'right') {
+      stripAnchor = 'right_middle';
+      stripOffset = [-4, 0];
+      stripSize = ['42% - 4px', '100% - 8px'];
+    }
+
+    controls.push({
       name_strip: {
         type: 'panel',
-        anchor_from: 'bottom_middle',
-        anchor_to: 'bottom_middle',
-        offset: [0, -4],
-        size: ['100% - 8px', 16],
+        anchor_from: stripAnchor,
+        anchor_to: stripAnchor,
+        offset: stripOffset,
+        size: stripSize,
         layer: 4,
         controls: [
           {
             player_name_label: {
               type: 'label',
-              anchor_from: 'center',
-              anchor_to: 'center',
+              anchor_from: nameAnchor,
+              anchor_to: nameAnchor,
               size: ['100% - 4px', 'default'],
               max_size: ['100% - 4px', 14],
-              text_alignment: 'center',
+              text_alignment: nameAlign,
               text: useLivePlayerName ? '#playername' : labelText,
               font_type: bodyFont,
               backup_font_type: 'default',
@@ -1254,8 +1334,10 @@ function buildPaperDollCardControls(
           },
         ],
       },
-    },
-  ];
+    });
+  }
+
+  return controls;
 }
 
 function buildPausePlayersPanelControls(
@@ -1606,9 +1688,10 @@ function buildWidgetControlJson(
   if (widget.kind === 'title') {
     const rawText = widget.text || widget.label;
     const isStartDefaultTitle =
-      screenMeta.id === 'start_screen' && (!widget.text || widget.text === 'NomeDesu UI');
+      screenMeta.id === 'start_screen' &&
+      (!widget.text || widget.text === 'NomeDesu UI' || widget.text === 'GrangGlamTud UI');
     const titleText = isStartDefaultTitle
-      ? config.packName.trim() || 'NomeDesu UI'
+      ? config.packName.trim() || 'GrangGlamTud UI'
       : rawText;
     const titleFont = resolveBedrockFont(
       effectiveFontSetting,
@@ -1676,7 +1759,7 @@ function buildWidgetControlJson(
       });
     } else {
       const resolvedSubText = isStartDefaultSub
-        ? `v${config.version.join('.')} · ${config.author.trim() || 'NomeDesu UI'}`
+        ? `v${config.version.join('.')} · ${config.author.trim() || 'GrangGlamTud Studio'}`
         : (rawSub || '').trim();
       if (resolvedSubText.length > 0) {
         subtitleControls.push({
@@ -1731,12 +1814,23 @@ function buildWidgetControlJson(
 
   if (widget.kind === 'avatar') {
     const rawText = (widget.text || '').trim();
-    const useLiveName =
+    const isDefaultSampleName =
       !rawText || rawText === 'Steve' || rawText === 'สตีฟ (ผู้เล่น)' || rawText === 'Skin' || rawText === 'สกิน';
+    const useLiveName =
+      widget.avatarUseLiveName === false
+        ? false
+        : widget.avatarUseLiveName === true
+          ? true
+          : isDefaultSampleName;
     return {
       [`${widget.id}@nomedesu_common.empty_panel`]: {
         ...baseFrame,
-        controls: buildPaperDollCardControls(rawText || 'Player', useLiveName, bodyFont, colorVal),
+        controls: buildPaperDollCardControls(rawText || 'Player', useLiveName, bodyFont, colorVal, {
+          showFrame: widget.avatarShowFrame !== false,
+          frameStyle: widget.avatarFrameStyle || 'accent',
+          namePosition: widget.avatarNamePosition || 'bottom',
+          textAlign: widget.textAlign || 'center',
+        }),
       },
     };
   }
@@ -2137,6 +2231,7 @@ function computeWidgetDeltaOffset(
 function buildNativeThemedScreenJson(
   meta: GuiScreenMeta,
   layout: GuiScreenLayout,
+  config?: GuiConfig,
 ): Record<string, unknown> {
   const bgContent = 'nomedesu_background.nomedesu_static_background';
   const settingBgContent = 'nomedesu_background.nomedesu_setting_static_background';
@@ -2488,14 +2583,69 @@ function buildNativeThemedScreenJson(
         },
       };
 
-    case 'horse_screen':
+    case 'horse_screen': {
+      const horsePreview = layout.widgets.horse_preview;
+      const horseChest = layout.widgets.horse_chest;
+      const previewDelta = computeWidgetDeltaOffset('horse_screen', layout, 'horse_preview');
+      const chestDelta = computeWidgetDeltaOffset('horse_screen', layout, 'horse_chest');
+      const defDims = getDefaultGridDims('horse_screen', 'horse_chest');
+      const cols = Math.max(1, Math.min(12, Math.round(horseChest?.gridCols || defDims.cols)));
+      const rows = Math.max(1, Math.min(8, Math.round(horseChest?.gridRows || defDims.rows)));
+      const slotPx = Math.max(
+        12,
+        Math.min(
+          32,
+          Math.round(
+            horseChest?.gridCustomStyle && horseChest?.gridSlotSize
+              ? horseChest.gridSlotSize
+              : config?.uniformGridSlotSize || 18,
+          ),
+        ),
+      );
+      const customDimsChanged = cols !== 5 || rows !== 3 || slotPx !== 18;
+      const customLabel = (horseChest?.text || '').trim();
+      const isDefaultChestLabel =
+        !customLabel || customLabel === 'ช่องเก็บของ (15 ช่อง)' || customLabel === 'Chest Slots (15)';
+
       return {
         namespace: 'horse',
         horse_screen: {
           $screen_background_alpha: dimAlpha,
           ...(layout.useAnimeBg ? { $screen_bg_content: bgContent } : {}),
         },
+        ...(!isDefaultChestLabel
+          ? {
+              horse_label: {
+                text: customLabel,
+                localize: false,
+              },
+            }
+          : {}),
+        ...(horsePreview && (!horsePreview.visible || previewDelta)
+          ? {
+              horse_renderer: {
+                ...(previewDelta ? { offset: previewDelta } : {}),
+                ...(horsePreview.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+        ...(horseChest && (!horseChest.visible || chestDelta)
+          ? {
+              inv_panel: {
+                ...(chestDelta ? { offset: chestDelta } : {}),
+                ...(horseChest.visible ? {} : { ignored: true }),
+              },
+            }
+          : {}),
+        ...(horseChest && horseChest.visible && customDimsChanged
+          ? {
+              inv_bg_panel: {
+                size: [cols * slotPx, rows * slotPx],
+              },
+            }
+          : {}),
       };
+    }
 
     case 'achievement_screen':
       return {
@@ -2650,15 +2800,15 @@ export function writeNomeDesuProjectFiles(
   const manifest = {
     format_version: 2,
     header: {
-      name: config.packName.trim() || 'NomeDesu Custom UI',
-      description: config.description.trim() || 'Built with PEADDED v0.3.8',
+      name: config.packName.trim() || 'GrangGlamTud Custom UI',
+      description: config.description.trim() || 'Built with PEADDED v0.3.9',
       uuid: headerUuid,
       version: config.version,
       min_engine_version: config.minEngineVersion,
     },
     modules: [
       {
-        description: 'NomeDesu_UI JSON UI and audio resources',
+        description: 'GrangGlamTud Studio JSON UI and audio resources',
         type: 'resources',
         uuid: moduleUuid,
         version: config.version,
@@ -2667,7 +2817,7 @@ export function writeNomeDesuProjectFiles(
     metadata: {
       authors: [config.author.trim() || 'PEADDED'],
       generated_with: {
-        peadded: ['0.3.8'],
+        peadded: ['0.3.9'],
       },
     },
   };
@@ -2853,7 +3003,7 @@ export function writeNomeDesuProjectFiles(
         // Already emitted via inventory_screen (both share ui/inventory_screen.json)
         continue;
       }
-      const bedrockJson = buildNativeThemedScreenJson(meta, layout);
+      const bedrockJson = buildNativeThemedScreenJson(meta, layout, config);
       // Only write files that have actual control overrides (avoid empty namespace-only files)
       if (Object.keys(bedrockJson).length > 1) {
         writeFile(meta.bedrockFile, JSON.stringify(bedrockJson, null, 2));
@@ -3033,6 +3183,7 @@ export function writeNomeDesuProjectFiles(
         activeOverlayCount,
         overlayFrameDuration,
         config.customAnimFit === 'cover',
+        config.bgLoopMode || 'crossfade',
       ),
       null,
       2,

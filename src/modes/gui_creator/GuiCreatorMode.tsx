@@ -34,6 +34,7 @@ import {
 import {
   createDefaultScreenLayout,
   createDefaultScreenLayouts,
+  getDefaultGridDims,
   getScreenMeta,
   getWidgetLocalizedButtons,
   getWidgetLocalizedLabel,
@@ -54,6 +55,9 @@ import {
 import { ANIME_PRESET_META, pickText, tr } from '../../shared/i18n';
 import type {
   AppLanguage,
+  AvatarFrameStyle,
+  AvatarNamePosition,
+  BgLoopMode,
   CustomFontEntry,
   CustomVanillaUiOverride,
   GuiButtonStyle,
@@ -92,8 +96,8 @@ interface GuiCreatorModeProps {
 }
 
 const DEFAULT_CONFIG: GuiConfig = {
-  packName: 'My NomeDesu Anime UI',
-  description: 'Custom NomeDesu_UI resource pack built with PEADDED v0.3.8',
+  packName: 'My GrangGlamTud Anime UI',
+  description: 'Custom GrangGlamTud Studio resource pack built with PEADDED v0.3.9',
   author: 'PEADDED Creator',
   version: [1, 0, 0],
   minEngineVersion: [1, 17, 0],
@@ -113,6 +117,9 @@ const DEFAULT_CONFIG: GuiConfig = {
   showBackButtonLabel: true,
   hasCustomPackIcon: false,
   bgMediaType: 'preset',
+  bgLoopMode: 'crossfade',
+  uniformGridSlotSize: 18,
+  uniformGridSlotGap: 2,
   customAnimEnabled: false,
   customAnimFrameDuration: 0.05,
   customAnimFit: 'contain',
@@ -153,9 +160,86 @@ const TEXT_ALIGNABLE_KINDS = new Set<GuiWidgetKind>([
   'settings_list',
   'badge',
   'coords',
+  'avatar',
+  'grid',
   'chat_box',
   'input_bar',
 ]);
+
+function FreeNumberInput({
+  value,
+  min,
+  max,
+  step = 1,
+  integer = false,
+  onCommit,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  integer?: boolean;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(String(value));
+    }
+  }, [value]);
+
+  const clampVal = (n: number) => {
+    const rounded = integer ? Math.round(n) : Math.round(n * 10) / 10;
+    return Math.max(min, Math.min(max, rounded));
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode={integer ? 'numeric' : 'decimal'}
+      className="input"
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (raw.trim() === '' || raw === '-' || raw === '.') return;
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          onCommit(clampVal(parsed));
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const parsed = Number(draft);
+        if (draft.trim() === '' || !Number.isFinite(parsed)) {
+          setDraft(String(value));
+        } else {
+          const clamped = clampVal(parsed);
+          setDraft(String(clamped));
+          onCommit(clamped);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const next = clampVal(value + step);
+          setDraft(String(next));
+          onCommit(next);
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          const next = clampVal(value - step);
+          setDraft(String(next));
+          onCommit(next);
+        }
+      }}
+    />
+  );
+}
 
 function normalizeUiFontChoice(
   raw?: NomeDesuFontType,
@@ -522,7 +606,8 @@ export function GuiCreatorMode({
     const seq = ++bgExtractSeqRef.current;
     setProcessingBg(true);
     try {
-      const extracted = await extractBackgroundMedia(file, lang);
+      const loopMode: BgLoopMode = config.bgLoopMode || 'crossfade';
+      const extracted = await extractBackgroundMedia(file, lang, undefined, loopMode);
       if (seq !== bgExtractSeqRef.current) return;
       const isAnimated = extracted.mediaType === 'video' || extracted.mediaType === 'gif';
       bgSourceFileRef.current = isAnimated ? file : null;
@@ -567,13 +652,18 @@ export function GuiCreatorMode({
     }
   };
 
-  const handleReextractBgFrameCount = async (targetCount?: number, notify = false) => {
+  const handleReextractBgFrameCount = async (
+    targetCount?: number,
+    notify = false,
+    overrideLoopMode?: BgLoopMode,
+  ) => {
     const sourceFile = bgSourceFileRef.current;
     if (!sourceFile) return;
     const seq = ++bgExtractSeqRef.current;
     setProcessingBg(true);
     try {
-      const extracted = await extractBackgroundMedia(sourceFile, lang, targetCount);
+      const loopMode: BgLoopMode = overrideLoopMode || config.bgLoopMode || 'crossfade';
+      const extracted = await extractBackgroundMedia(sourceFile, lang, targetCount, loopMode);
       if (seq !== bgExtractSeqRef.current) return;
       const isAnimated = extracted.mediaType === 'video' || extracted.mediaType === 'gif';
       setBgStaticUrl(extracted.staticDataUrl);
@@ -651,6 +741,17 @@ export function GuiCreatorMode({
     }
     if (bgSourceFileRef.current) {
       void handleReextractBgFrameCount(undefined, true);
+    }
+  };
+
+  const handleBgLoopModeChange = (nextMode: BgLoopMode) => {
+    patch({ bgLoopMode: nextMode });
+    if (config.bgMediaType === 'video' && bgSourceFileRef.current) {
+      if (bgReextractTimerRef.current !== null) {
+        window.clearTimeout(bgReextractTimerRef.current);
+        bgReextractTimerRef.current = null;
+      }
+      void handleReextractBgFrameCount(undefined, false, nextMode);
     }
   };
 
@@ -1434,66 +1535,42 @@ export function GuiCreatorMode({
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                     <div className="field">
                       <label className="field-label">X (%)</label>
-                      <input
-                        type="number"
-                        className="input"
-                        min={0}
-                        max={95}
-                        step={0.5}
+                      <FreeNumberInput
                         value={selectedWidget.x}
-                        onChange={(e) =>
-                          updateWidget(selectedWidget.id, {
-                            x: Math.max(0, Math.min(100 - selectedWidget.w, Number(e.target.value) || 0)),
-                          })
-                        }
+                        min={0}
+                        max={Math.max(0, 100 - selectedWidget.w)}
+                        step={0.5}
+                        onCommit={(val) => updateWidget(selectedWidget.id, { x: val })}
                       />
                     </div>
                     <div className="field">
                       <label className="field-label">Y (%)</label>
-                      <input
-                        type="number"
-                        className="input"
-                        min={0}
-                        max={95}
-                        step={0.5}
+                      <FreeNumberInput
                         value={selectedWidget.y}
-                        onChange={(e) =>
-                          updateWidget(selectedWidget.id, {
-                            y: Math.max(0, Math.min(100 - selectedWidget.h, Number(e.target.value) || 0)),
-                          })
-                        }
+                        min={0}
+                        max={Math.max(0, 100 - selectedWidget.h)}
+                        step={0.5}
+                        onCommit={(val) => updateWidget(selectedWidget.id, { y: val })}
                       />
                     </div>
                     <div className="field">
                       <label className="field-label">{tr(lang, 'กว้าง W (%)', 'Width W (%)')}</label>
-                      <input
-                        type="number"
-                        className="input"
-                        min={8}
-                        max={100}
-                        step={0.5}
+                      <FreeNumberInput
                         value={selectedWidget.w}
-                        onChange={(e) =>
-                          updateWidget(selectedWidget.id, {
-                            w: Math.max(8, Math.min(100 - selectedWidget.x, Number(e.target.value) || 10)),
-                          })
-                        }
+                        min={8}
+                        max={Math.max(8, 100 - selectedWidget.x)}
+                        step={0.5}
+                        onCommit={(val) => updateWidget(selectedWidget.id, { w: val })}
                       />
                     </div>
                     <div className="field">
                       <label className="field-label">{tr(lang, 'สูง H (%)', 'Height H (%)')}</label>
-                      <input
-                        type="number"
-                        className="input"
-                        min={6}
-                        max={100}
-                        step={0.5}
+                      <FreeNumberInput
                         value={selectedWidget.h}
-                        onChange={(e) =>
-                          updateWidget(selectedWidget.id, {
-                            h: Math.max(6, Math.min(100 - selectedWidget.y, Number(e.target.value) || 8)),
-                          })
-                        }
+                        min={6}
+                        max={Math.max(6, 100 - selectedWidget.y)}
+                        step={0.5}
+                        onCommit={(val) => updateWidget(selectedWidget.id, { h: val })}
                       />
                     </div>
                   </div>
@@ -1618,17 +1695,272 @@ export function GuiCreatorMode({
                       {selectedWidget.text !== undefined && selectedWidget.kind !== 'settings_list' && (
                         <div className="field">
                           <label className="field-label">
-                            {tr(lang, 'ข้อความแสดงผล', 'Display Text')}
+                            <span>
+                              {selectedWidget.kind === 'avatar'
+                                ? tr(lang, 'ชื่อผู้เล่นตัวอย่าง / ชื่อที่กำหนดเอง', 'Player Name Text')
+                                : selectedWidget.kind === 'grid'
+                                  ? tr(lang, 'ข้อความหัวกล่อง (พิมพ์ได้อิสระ)', 'Grid Header Text (Free Input)')
+                                  : tr(lang, 'ข้อความแสดงผล', 'Display Text')}
+                            </span>
+                            {getWidgetLocalizedText(activeScreenId, selectedWidget, lang) !== '' && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
+                                onClick={() => updateWidget(selectedWidget.id, { text: '' }, true)}
+                              >
+                                {tr(lang, 'ล้าง', 'Clear')}
+                              </button>
+                            )}
                           </label>
                           <input
                             className="input"
                             value={getWidgetLocalizedText(activeScreenId, selectedWidget, lang)}
+                            placeholder={tr(lang, 'พิมพ์ข้อความอิสระ หรือเว้นว่างเพื่อซ่อน', 'Type freely or leave blank')}
                             onChange={(e) =>
                               updateWidget(selectedWidget.id, { text: e.target.value })
                             }
                           />
                         </div>
                       )}
+
+                      {selectedWidget.kind === 'avatar' && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          <div style={{ fontSize: 12, fontWeight: 600 }}>
+                            {tr(lang, 'ตั้งค่าตัวละคร & โปรไฟล์ (Character & Profile)', 'Character & Profile Settings')}
+                          </div>
+
+                          <div className="toggle-row" style={{ padding: '2px 0' }}>
+                            <span>{tr(lang, 'แสดงกรอบการ์ด', 'Show Card Frame / Border')}</span>
+                            <input
+                              type="checkbox"
+                              checked={selectedWidget.avatarShowFrame !== false}
+                              onChange={(e) =>
+                                updateWidget(selectedWidget.id, { avatarShowFrame: e.target.checked }, true)
+                              }
+                            />
+                          </div>
+
+                          {selectedWidget.avatarShowFrame !== false && (
+                            <div className="field">
+                              <label className="field-label">{tr(lang, 'สไตล์กรอบ', 'Frame Style')}</label>
+                              <div className="align-btn-group">
+                                {(
+                                  [
+                                    { id: 'accent', th: 'ขอบสีธีม (Accent)', en: 'Accent Border' },
+                                    { id: 'subtle', th: 'กรอบเรียบ (Subtle)', en: 'Subtle Glass' },
+                                  ] as Array<{ id: AvatarFrameStyle; th: string; en: string }>
+                                ).map((st) => (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    className={`align-btn ${(selectedWidget.avatarFrameStyle || 'accent') === st.id ? 'active' : ''}`}
+                                    onClick={() =>
+                                      updateWidget(selectedWidget.id, { avatarFrameStyle: st.id }, true)
+                                    }
+                                  >
+                                    {tr(lang, st.th, st.en)}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="field">
+                            <label className="field-label">
+                              {tr(lang, 'ตำแหน่งชื่อผู้เล่น (Player Name)', 'Player Name Position')}
+                            </label>
+                            <div className="align-btn-group" style={{ flexWrap: 'wrap' }}>
+                              {(
+                                [
+                                  { id: 'top', th: 'บน', en: 'Top' },
+                                  { id: 'bottom', th: 'ล่าง', en: 'Bottom' },
+                                  { id: 'left', th: 'ซ้าย', en: 'Left' },
+                                  { id: 'right', th: 'ขวา', en: 'Right' },
+                                  { id: 'hidden', th: 'ซ่อน', en: 'Hide' },
+                                ] as Array<{ id: AvatarNamePosition; th: string; en: string }>
+                              ).map((pos) => (
+                                <button
+                                  key={pos.id}
+                                  type="button"
+                                  className={`align-btn ${(selectedWidget.avatarNamePosition || 'bottom') === pos.id ? 'active' : ''}`}
+                                  onClick={() =>
+                                    updateWidget(selectedWidget.id, { avatarNamePosition: pos.id }, true)
+                                  }
+                                >
+                                  {tr(lang, pos.th, pos.en)}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="toggle-row" style={{ padding: '2px 0' }}>
+                            <span>
+                              {tr(
+                                lang,
+                                'ใช้ชื่อผู้เล่นจริงในเกม (#playername)',
+                                'Use Live In-Game Gamertag (#playername)',
+                              )}
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={selectedWidget.avatarUseLiveName !== false}
+                              onChange={(e) =>
+                                updateWidget(
+                                  selectedWidget.id,
+                                  { avatarUseLiveName: e.target.checked },
+                                  true,
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedWidget.kind === 'grid' && (() => {
+                        const defDims = getDefaultGridDims(activeScreenId, selectedWidget.id);
+                        const curCols = selectedWidget.gridCols ?? defDims.cols;
+                        const curRows = selectedWidget.gridRows ?? defDims.rows;
+                        const isSeparate = Boolean(selectedWidget.gridCustomStyle);
+                        const sharedSize = config.uniformGridSlotSize ?? (currentScreenMeta.uiProfile === 'pocket' ? 22 : 18);
+                        const sharedGap = config.uniformGridSlotGap ?? (currentScreenMeta.uiProfile === 'pocket' ? 3 : 2);
+                        const activeSize = isSeparate ? (selectedWidget.gridSlotSize ?? sharedSize) : sharedSize;
+                        const activeGap = isSeparate ? (selectedWidget.gridSlotGap ?? sharedGap) : sharedGap;
+
+                        return (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 8,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: 'var(--bg-surface)',
+                              border: '1px solid var(--border-subtle)',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                              <span style={{ fontSize: 12, fontWeight: 600 }}>
+                                {tr(lang, 'ตั้งค่าช่องตาราง (Grid Slots)', 'Grid Slots Settings')}
+                              </span>
+                              <span className="tag tag-accent" style={{ fontSize: 10 }}>
+                                {curCols}×{curRows} ({curCols * curRows})
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                              <div className="field">
+                                <label className="field-label">{tr(lang, 'คอลัมน์ (Cols)', 'Columns')}</label>
+                                <FreeNumberInput
+                                  value={curCols}
+                                  min={1}
+                                  max={12}
+                                  integer
+                                  onCommit={(val) => updateWidget(selectedWidget.id, { gridCols: val })}
+                                />
+                              </div>
+                              <div className="field">
+                                <label className="field-label">{tr(lang, 'แถว (Rows)', 'Rows')}</label>
+                                <FreeNumberInput
+                                  value={curRows}
+                                  min={1}
+                                  max={8}
+                                  integer
+                                  onCommit={(val) => updateWidget(selectedWidget.id, { gridRows: val })}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="toggle-row" style={{ padding: '2px 0' }}>
+                              <span style={{ fontSize: 12 }}>
+                                {isSeparate
+                                  ? tr(lang, 'ปรับแยกเฉพาะกล่องนี้ (Separate)', 'Separate Size for This Grid')
+                                  : tr(lang, 'ขนาดช่องเท่ากันทุกกล่อง (Uniform)', 'Equal Slot Size Across All Grids')}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={isSeparate}
+                                onChange={(e) => {
+                                  const nextSep = e.target.checked;
+                                  updateWidget(
+                                    selectedWidget.id,
+                                    {
+                                      gridCustomStyle: nextSep,
+                                      ...(nextSep
+                                        ? {
+                                            gridSlotSize: selectedWidget.gridSlotSize ?? sharedSize,
+                                            gridSlotGap: selectedWidget.gridSlotGap ?? sharedGap,
+                                          }
+                                        : {}),
+                                    },
+                                    true,
+                                  );
+                                }}
+                              />
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                              <div className="field">
+                                <label className="field-label">
+                                  <span>
+                                    {isSeparate
+                                      ? tr(lang, 'ขนาดช่อง (แยก)', 'Slot Size (Custom)')
+                                      : tr(lang, 'ขนาดช่อง (รวมทุกอัน)', 'Uniform Slot Size')}
+                                  </span>
+                                  <span>{activeSize}px</span>
+                                </label>
+                                <FreeNumberInput
+                                  value={activeSize}
+                                  min={10}
+                                  max={34}
+                                  integer
+                                  onCommit={(val) => {
+                                    if (isSeparate) {
+                                      updateWidget(selectedWidget.id, { gridSlotSize: val });
+                                    } else {
+                                      patch({ uniformGridSlotSize: val });
+                                    }
+                                  }}
+                                />
+                              </div>
+
+                              <div className="field">
+                                <label className="field-label">
+                                  <span>
+                                    {isSeparate
+                                      ? tr(lang, 'ระยะห่าง (แยก)', 'Gap (Custom)')
+                                      : tr(lang, 'ระยะห่าง (รวมทุกอัน)', 'Uniform Gap')}
+                                  </span>
+                                  <span>{activeGap}px</span>
+                                </label>
+                                <FreeNumberInput
+                                  value={activeGap}
+                                  min={0}
+                                  max={8}
+                                  integer
+                                  onCommit={(val) => {
+                                    if (isSeparate) {
+                                      updateWidget(selectedWidget.id, { gridSlotGap: val });
+                                    } else {
+                                      patch({ uniformGridSlotGap: val });
+                                    }
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {selectedWidget.kind === 'title' && (
                         <div className="field">
@@ -1651,7 +1983,7 @@ export function GuiCreatorMode({
                               activeScreenId === 'start_screen' &&
                               (selectedWidget.subtitle === undefined ||
                                 selectedWidget.subtitle === 'v1.0.0 · PEADDED Creator')
-                                ? `v${config.version.join('.')} · ${config.author || 'NomeDesu UI'}`
+                                ? `v${config.version.join('.')} · ${config.author || 'GrangGlamTud Studio'}`
                                 : getWidgetLocalizedSubtitle(activeScreenId, selectedWidget, lang)
                             }
                             placeholder={tr(lang, 'เว้นว่างไว้เพื่อซ่อนข้อความรอง', 'Leave blank to hide subtitle')}
@@ -1872,7 +2204,7 @@ export function GuiCreatorMode({
                   className="input"
                   value={config.packName}
                   onChange={(e) => patch({ packName: e.target.value })}
-                  placeholder="My NomeDesu Anime UI"
+                  placeholder="My GrangGlamTud Anime UI"
                 />
               </div>
 
@@ -1994,6 +2326,33 @@ export function GuiCreatorMode({
                     </button>
                   )}
                 </div>
+
+                {(bgType === 'video' || bgType === 'gif') && (
+                  <div className="field" style={{ marginTop: 4 }}>
+                    <label className="field-label">
+                      <span>{tr(lang, 'โหมดวนลูปวิดีโอ (กันกระตุกตอนจบ)', 'Video Loop Mode (Anti-Stutter)')}</span>
+                    </label>
+                    <div className="align-btn-group">
+                      {(
+                        [
+                          { id: 'crossfade', th: 'ลูปเนียน (Crossfade)', en: 'Smooth Loop' },
+                          { id: 'pingpong', th: 'ไป-กลับ (Ping-Pong)', en: 'Ping-Pong' },
+                          { id: 'normal', th: 'วนปกติ', en: 'Direct' },
+                        ] as Array<{ id: BgLoopMode; th: string; en: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={processingBg}
+                          className={`align-btn ${(config.bgLoopMode || 'crossfade') === m.id ? 'active' : ''}`}
+                          onClick={() => handleBgLoopModeChange(m.id)}
+                        >
+                          {tr(lang, m.th, m.en)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Custom Animation (Strict Green Screen Required) */}
@@ -2173,7 +2532,7 @@ export function GuiCreatorMode({
 
               <div className="field">
                 <label className="field-label">
-                  {tr(lang, 'ชุดอนิเมชันสำเร็จรูป (NomeDesu_UI)', 'Built-in Anime Presets (NomeDesu_UI)')}
+                  {tr(lang, 'ชุดอนิเมชันสำเร็จรูป (GrangGlamTud Studio)', 'Built-in Anime Presets (GrangGlamTud Studio)')}
                 </label>
                 <div className="preset-grid">
                   {ANIME_PRESET_META.map((p) => (
@@ -2627,8 +2986,8 @@ export function GuiCreatorMode({
           )}
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
             <div
               style={{
                 display: 'flex',

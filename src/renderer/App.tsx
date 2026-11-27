@@ -107,7 +107,7 @@ export function App() {
   if (!appState) {
     return (
       <div className="signin-screen">
-        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Loading PEADDED v0.3.8...</div>
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Loading PEADDED v0.3.9...</div>
       </div>
     );
   }
@@ -266,6 +266,7 @@ export function App() {
         editTargetLabel: response.editTargetLabel,
         proposedEdits: response.proposedEdits,
         editStatus: hasEdits ? 'pending' : undefined,
+        inspectedFiles: response.inspectedFiles,
       };
       setMessages((prev) => [...prev, replyMsg]);
       if (!response.ok && response.error) {

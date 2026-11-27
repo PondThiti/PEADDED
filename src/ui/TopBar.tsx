@@ -38,14 +38,14 @@ interface TopBarProps {
 
 const MODE_SEARCH_KEYWORDS: Array<{ id: ModeId; keywords: string }> = [
   { id: 'dashboard', keywords: 'หน้าหลัก สถิติ dashboard home stats' },
-  { id: 'gui_creator', keywords: 'สร้าง gui nomedesu anime ธีม ลาก เมาส์ หน้าจอ hud video gif green screen button' },
+  { id: 'gui_creator', keywords: 'สร้าง gui grangglamtud nomedesu anime ธีม ลาก เมาส์ หน้าจอ hud video gif green screen button' },
   { id: 'music_editor', keywords: 'เพลง เสียง ogg mp3 wav waveform music โปรเจกต์ audio editor' },
   { id: 'mcpe_music', keywords: 'เปลี่ยนเพลงในเกม mcpe แผ่นเสียง nether reset รีเซ็ต disc studio' },
   { id: 'error_checker', keywords: 'ตรวจ error สแกน แก้ไข bug manifest checker scan fix' },
   { id: 'ai_agent', keywords: 'ai antigravity api แชท assistant chat' },
   { id: 'projects', keywords: 'โปรเจกต์ แพ็ก mcpack ไฟล์ คลัง assets addon icon' },
   { id: 'settings', keywords: 'ตั้งค่า minecraft ธีม api key ภาษา language settings' },
-  { id: 'help', keywords: 'คู่มือ ช่วยเหลือ nomedesu help guide' },
+  { id: 'help', keywords: 'คู่มือ ช่วยเหลือ grangglamtud nomedesu help guide' },
 ];
 
 export function TopBar({

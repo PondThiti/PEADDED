@@ -1,5 +1,5 @@
 import { tr } from '../../shared/i18n';
-import type { AppLanguage } from '../../shared/types';
+import type { AppLanguage, BgLoopMode } from '../../shared/types';
 
 export const MAX_BG_MEDIA_FRAMES = 120;
 export const MAX_OVERLAY_MEDIA_FRAMES = 60;
@@ -611,6 +611,117 @@ export async function normalizePackIconFile(file: File, lang: AppLanguage): Prom
   }
 }
 
+function computeFrameMeanDiff(a: RawFrameBuffer, b: RawFrameBuffer): number {
+  const len = Math.min(a.rgba.length, b.rgba.length);
+  if (len < 4) return 255;
+  // Strided pixel sampling (~1 in 12 pixels) for fast, accurate perceptual diff
+  const step = 48;
+  let sum = 0;
+  let samples = 0;
+  for (let i = 0; i + 2 < len; i += step) {
+    sum +=
+      Math.abs(a.rgba[i] - b.rgba[i]) +
+      Math.abs(a.rgba[i + 1] - b.rgba[i + 1]) +
+      Math.abs(a.rgba[i + 2] - b.rgba[i + 2]);
+    samples += 3;
+  }
+  return samples > 0 ? sum / samples : 255;
+}
+
+function isNearBlackFrame(frame: RawFrameBuffer): boolean {
+  const len = frame.rgba.length;
+  if (len < 4) return true;
+  const step = 48;
+  let sum = 0;
+  let samples = 0;
+  for (let i = 0; i + 2 < len; i += step) {
+    sum += frame.rgba[i] + frame.rgba[i + 1] + frame.rgba[i + 2];
+    samples += 3;
+  }
+  return samples > 0 ? sum / samples < 3.5 : true;
+}
+
+function blendRawFrames(from: RawFrameBuffer, to: RawFrameBuffer, alpha: number): RawFrameBuffer {
+  const inv = 1 - alpha;
+  const len = Math.min(from.rgba.length, to.rgba.length);
+  const out = new Uint8ClampedArray(len);
+  for (let i = 0; i < len; i += 4) {
+    out[i] = Math.round(from.rgba[i] * inv + to.rgba[i] * alpha);
+    out[i + 1] = Math.round(from.rgba[i + 1] * inv + to.rgba[i + 1] * alpha);
+    out[i + 2] = Math.round(from.rgba[i + 2] * inv + to.rgba[i + 2] * alpha);
+    out[i + 3] = Math.round(from.rgba[i + 3] * inv + to.rgba[i + 3] * alpha);
+  }
+  return { width: from.width, height: from.height, rgba: out };
+}
+
+/**
+ * Eliminates video loop stutter by:
+ * 1) Removing unpainted black frames and frozen audio-padded duplicate tail frames,
+ * 2) Dropping duplicate loop-seam frames (last == first),
+ * 3) Applying smoothstep overlap crossfade when loopMode === 'crossfade' and the clip isn't already naturally seamless.
+ */
+function prepareSeamlessLoopFrames(
+  rawFrames: RawFrameBuffer[],
+  loopMode: BgLoopMode = 'crossfade',
+): RawFrameBuffer[] {
+  if (rawFrames.length <= 2) return rawFrames;
+
+  const frames = rawFrames.slice();
+
+  // Drop accidental unpainted leading black frame if frame 1 has real picture
+  if (frames.length >= 4 && isNearBlackFrame(frames[0]) && !isNearBlackFrame(frames[1])) {
+    frames.shift();
+  }
+
+  // Trim frozen duplicate or black padding frames at the tail (up to 20% of total frames)
+  const maxTailTrim = Math.max(1, Math.floor(frames.length * 0.2));
+  let trimmed = 0;
+  while (frames.length >= 4 && trimmed < maxTailTrim) {
+    const last = frames[frames.length - 1];
+    const prev = frames[frames.length - 2];
+    const blackTail = isNearBlackFrame(last) && !isNearBlackFrame(frames[0]);
+    const frozenTail = computeFrameMeanDiff(last, prev) < 1.4;
+    if (blackTail || frozenTail) {
+      frames.pop();
+      trimmed++;
+    } else {
+      break;
+    }
+  }
+
+  // If the last frame duplicates frame 0, remove it so frame 0 does not pause 2x at the seam
+  if (frames.length >= 4 && computeFrameMeanDiff(frames[frames.length - 1], frames[0]) < 2.4) {
+    frames.pop();
+  }
+
+  if (loopMode !== 'crossfade' || frames.length < 8) {
+    return frames;
+  }
+
+  // If the source video is already a natural seamless loop, keep every frame sharp with no blending
+  const seamDiff = computeFrameMeanDiff(frames[frames.length - 1], frames[0]);
+  if (seamDiff < 9.5) {
+    return frames;
+  }
+
+  // True overlap smoothstep crossfade: Out[M-1] flows continuously into frames[overlap] (= Out[0])
+  const n = frames.length;
+  const overlap = Math.max(3, Math.min(14, Math.floor(n / 4), Math.round(n * 0.16)));
+  const outLen = n - overlap;
+  if (outLen < 4) return frames;
+
+  const out: RawFrameBuffer[] = [];
+  for (let j = overlap; j < n - overlap; j++) {
+    out.push(frames[j]);
+  }
+  for (let i = 0; i < overlap; i++) {
+    const u = (i + 1) / (overlap + 1);
+    const smoothAlpha = u * u * (3 - 2 * u);
+    out.push(blendRawFrames(frames[n - overlap + i], frames[i], smoothAlpha));
+  }
+  return out;
+}
+
 async function decodeVideoFrames(
   file: File,
   maxFrames: number,
@@ -619,6 +730,7 @@ async function decodeVideoFrames(
   coverToTarget: boolean,
   lang: AppLanguage,
   overrideFrameCount?: number,
+  loopMode: BgLoopMode = 'normal',
 ): Promise<DecodedAnimationResult> {
   const containerMeta = (await probeMp4VideoMeta(file)) || (await probeWebmVideoMeta(file));
 
@@ -635,10 +747,17 @@ async function decodeVideoFrames(
         () => reject(new Error(tr(lang, 'โหลดไฟล์วิดีโอเกินเวลาที่กำหนด', 'Timed out loading video'))),
         12000,
       );
-      video.onloadedmetadata = () => {
+      const onReady = () => {
+        if (video.readyState >= 2) {
+          window.clearTimeout(timer);
+          resolve();
+        }
+      };
+      video.onloadeddata = () => {
         window.clearTimeout(timer);
         resolve();
       };
+      video.onloadedmetadata = onReady;
       video.onerror = () => {
         window.clearTimeout(timer);
         reject(
@@ -653,10 +772,14 @@ async function decodeVideoFrames(
       };
     });
 
+    // Prefer exact video track duration (prevents sampling frozen audio-padding tail frames!)
+    const elDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const trackDuration =
+      containerMeta?.durationSec && containerMeta.durationSec > 0 ? containerMeta.durationSec : 0;
     const duration =
-      Number.isFinite(video.duration) && video.duration > 0
-        ? video.duration
-        : containerMeta?.durationSec || 1;
+      elDuration > 0 && trackDuration > 0
+        ? Math.min(elDuration, trackDuration)
+        : elDuration || trackDuration || 1;
     const srcW = video.videoWidth || maxW;
     const srcH = video.videoHeight || maxH;
     const outDims = coverToTarget ? { width: maxW, height: maxH } : fitDimensions(srcW, srcH, maxW, maxH);
@@ -688,29 +811,36 @@ async function decodeVideoFrames(
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Canvas unavailable');
 
-    const frames: RawFrameBuffer[] = [];
-    const maxSeekTime = Math.max(0, duration - 0.005);
+    const rawFrames: RawFrameBuffer[] = [];
+    const stepSec = sampleSpan / Math.max(1, count);
+    const endMargin = Math.min(0.03, stepSec * 0.45);
+    const maxSeekTime = Math.max(0, duration - endMargin);
+
     for (let i = 0; i < count; i++) {
-      const t = Math.min(maxSeekTime, (i / count) * sampleSpan);
-      await new Promise<void>((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          resolve();
-        };
-        const tOut = window.setTimeout(finish, 1800);
-        video.onseeked = () => {
-          window.clearTimeout(tOut);
-          finish();
-        };
-        try {
-          video.currentTime = t;
-        } catch {
-          window.clearTimeout(tOut);
-          finish();
-        }
-      });
+      const t = Math.min(maxSeekTime, i * stepSec);
+      const needsSeek = Math.abs(video.currentTime - t) >= 0.0015 || video.readyState < 2;
+      if (needsSeek) {
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            video.onseeked = null;
+            resolve();
+          };
+          const tOut = window.setTimeout(finish, 1400);
+          video.onseeked = () => {
+            window.clearTimeout(tOut);
+            finish();
+          };
+          try {
+            video.currentTime = t;
+          } catch {
+            window.clearTimeout(tOut);
+            finish();
+          }
+        });
+      }
 
       if (coverToTarget) {
         drawCover(ctx, video, srcW, srcH, outDims.width, outDims.height);
@@ -719,17 +849,19 @@ async function decodeVideoFrames(
         ctx.drawImage(video, 0, 0, outDims.width, outDims.height);
       }
       const imgData = ctx.getImageData(0, 0, outDims.width, outDims.height);
-      frames.push({
+      rawFrames.push({
         width: outDims.width,
         height: outDims.height,
         rgba: new Uint8ClampedArray(imgData.data),
       });
     }
 
-    const interval = sampleSpan / Math.max(1, frames.length);
+    // Preserve exact 1.0x source frame timing based on raw sample step before overlap crossfade
+    const interval = sampleSpan / Math.max(1, rawFrames.length);
+    const finalFrames = prepareSeamlessLoopFrames(rawFrames, loopMode);
     const suggestedFrameDuration = clampFrameDuration(interval);
     return {
-      frames,
+      frames: finalFrames,
       suggestedFrameDuration,
       sourceFrameCount: nativeFramesInFullVideo,
       sourceDurationSec: round1(duration),
@@ -943,6 +1075,7 @@ export async function extractBackgroundMedia(
   file: File,
   lang: AppLanguage,
   overrideFrameCount?: number,
+  loopMode: BgLoopMode = 'crossfade',
 ): Promise<ExtractedBgMedia> {
   const kind = detectFileKind(file);
 
@@ -955,6 +1088,7 @@ export async function extractBackgroundMedia(
       true,
       lang,
       overrideFrameCount,
+      loopMode,
     );
     const urls = res.frames.map(rawFrameToPngDataUrl).filter(Boolean);
     return {

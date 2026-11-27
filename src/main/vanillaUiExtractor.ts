@@ -384,7 +384,7 @@ const FALLBACK_SETTINGS_CATALOG: GameSettingsCategory[] = [
     sectionKey: 'global_texture_pack_section',
     sourceFile: 'ui/settings_sections/general_section.json',
     options: [
-      { id: 'active_packs', labelKey: 'resourcePack.active', label: 'Active Packs (My NomeDesu UI)', kind: 'button' },
+      { id: 'active_packs', labelKey: 'resourcePack.active', label: 'Active Packs (My GrangGlamTud UI)', kind: 'button' },
       { id: 'my_packs', labelKey: 'resourcePack.available', label: 'My Packs', kind: 'button' },
     ],
   },

@@ -358,8 +358,8 @@ export function scanPackTarget(
           title: tr(lang, 'ไม่ได้กำหนด min_engine_version', 'Missing min_engine_version'),
           explanation: tr(
             lang,
-            'NomeDesu_UI ใช้ฟีเจอร์ JSON UI ตั้งแต่เวอร์ชัน 1.17.0 ขึ้นไป ควรระบุ min_engine_version ให้ชัดเจน',
-            'NomeDesu_UI relies on JSON UI features from 1.17.0+. Specifying min_engine_version is recommended.',
+            'GrangGlamTud Studio ใช้ฟีเจอร์ JSON UI ตั้งแต่เวอร์ชัน 1.17.0 ขึ้นไป ควรระบุ min_engine_version ให้ชัดเจน',
+            'GrangGlamTud Studio relies on JSON UI features from 1.17.0+. Specifying min_engine_version is recommended.',
           ),
           steps: [
             tr(lang, 'เปิดไฟล์ manifest.json ในส่วน header', 'Open the header section of manifest.json.'),
@@ -690,8 +690,8 @@ export function scanPackTarget(
           title: tr(lang, 'ความเร็วเฟรมอนิเมชันอยู่นอกช่วงที่เหมาะสม', 'Animation frame duration out of range'),
           explanation: tr(
             lang,
-            `ค่า ${cfgDef.durVar} ปัจจุบันคือ ${dur} วินาที ค่าที่แนะนำสำหรับ NomeDesu_UI คือ 0.02–0.15 วินาทีต่อเฟรม`,
-            `${cfgDef.durVar} is currently ${dur}s. Recommended range for NomeDesu_UI is 0.02–0.15s per frame.`,
+            `ค่า ${cfgDef.durVar} ปัจจุบันคือ ${dur} วินาที ค่าที่แนะนำสำหรับ GrangGlamTud Studio คือ 0.02–0.15 วินาทีต่อเฟรม`,
+            `${cfgDef.durVar} is currently ${dur}s. Recommended range for GrangGlamTud Studio is 0.02–0.15s per frame.`,
           ),
           steps: [
             tr(lang, `เปิด ${cfgDef.file}`, `Open ${cfgDef.file}.`),

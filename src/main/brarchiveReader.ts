@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { stripJsonComments, removeTrailingCommas } from '../shared/jsonUtils';
+import type { VanillaMusicTrackOption } from '../shared/types';
 
 const BRARCHIVE_MAGIC = Buffer.from([0x7d, 0x27, 0x25, 0xb1, 0xa0, 0x52, 0x70, 0x26]);
 
@@ -25,6 +26,7 @@ let cachedGameDataDir: string | null | undefined;
 let cachedVanillaRegistry: VanillaUiRegistry | null = null;
 let cachedDiscTextures: Record<string, string> | null = null;
 let cachedTitleLogoDataUrl: string | null | undefined;
+let cachedVanillaSoundMap: Map<string, string[]> | null = null;
 
 export function locateMinecraftGameDataDir(): string | null {
   if (cachedGameDataDir !== undefined) return cachedGameDataDir;
@@ -517,4 +519,148 @@ export function getVanillaUiRegistry(): VanillaUiRegistry {
     vanillaTextures,
   };
   return cachedVanillaRegistry;
+}
+
+function getVanillaSoundDefinitionsMap(): Map<string, string[]> {
+  if (cachedVanillaSoundMap) return cachedVanillaSoundMap;
+  const map = new Map<string, string[]>();
+  const dataDir = locateMinecraftGameDataDir();
+  if (!dataDir) {
+    cachedVanillaSoundMap = map;
+    return map;
+  }
+
+  const rpRoot = path.join(dataDir, 'resource_packs');
+  try {
+    const dirs = fs
+      .readdirSync(rpRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith('vanilla'))
+      .map((d) => d.name)
+      .sort();
+
+    for (const dirName of dirs) {
+      let rawJson: string | null = null;
+      const loosePath = path.join(rpRoot, dirName, 'sounds', 'sound_definitions.json');
+      if (fs.existsSync(loosePath)) {
+        try {
+          rawJson = fs.readFileSync(loosePath, 'utf8');
+        } catch {
+          rawJson = null;
+        }
+      }
+      if (!rawJson) {
+        const brPath = path.join(rpRoot, dirName, '__brarchive', 'sounds.brarchive');
+        const entries = readBrArchiveEntries(brPath);
+        const buf = entries.get('sound_definitions.json');
+        if (buf) rawJson = buf.toString('utf8');
+      }
+      if (!rawJson) continue;
+
+      try {
+        const parsed = JSON.parse(removeTrailingCommas(stripJsonComments(rawJson))) as Record<
+          string,
+          unknown
+        >;
+        const defs = (
+          parsed.sound_definitions && typeof parsed.sound_definitions === 'object'
+            ? parsed.sound_definitions
+            : parsed
+        ) as Record<string, { sounds?: Array<string | { name?: string }> }>;
+
+        for (const [soundId, def] of Object.entries(defs)) {
+          if (!def || !Array.isArray(def.sounds)) continue;
+          const names: string[] = [];
+          for (const item of def.sounds) {
+            const raw = typeof item === 'string' ? item : item?.name;
+            if (typeof raw === 'string' && raw.trim()) {
+              names.push(raw.trim().replace(/\\/g, '/').replace(/\.ogg$/i, ''));
+            }
+          }
+          if (names.length > 0) {
+            map.set(soundId, Array.from(new Set(names)));
+          }
+        }
+      } catch {
+        // ignore unparseable sound_definitions
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  cachedVanillaSoundMap = map;
+  return map;
+}
+
+function resolveVanillaOggFilePath(soundPathNoExt: string): string | null {
+  const dataDir = locateMinecraftGameDataDir();
+  if (!dataDir) return null;
+  const clean = soundPathNoExt
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\.ogg$/i, '');
+  if (!clean || clean.includes('..') || clean.includes('\0')) return null;
+
+  const rpRoot = path.join(dataDir, 'resource_packs');
+  const candidates = [
+    path.join(rpRoot, 'vanilla_music', `${clean}.ogg`),
+    path.join(rpRoot, 'vanilla', `${clean}.ogg`),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) return cand;
+  }
+
+  try {
+    const dirs = fs
+      .readdirSync(rpRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith('vanilla_'))
+      .map((d) => d.name)
+      .sort()
+      .reverse();
+    for (const dirName of dirs) {
+      const cand = path.join(rpRoot, dirName, `${clean}.ogg`);
+      if (fs.existsSync(cand)) return cand;
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+function prettifyTrackBaseName(soundPath: string): string {
+  const base = path.basename(soundPath).replace(/\.ogg$/i, '').replace(/_master$/i, '');
+  return base
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+export function readVanillaMusicTracksForSoundId(soundId: string): VanillaMusicTrackOption[] {
+  const map = getVanillaSoundDefinitionsMap();
+  const paths = map.get(soundId) || [];
+  const results: VanillaMusicTrackOption[] = [];
+  for (const p of paths) {
+    const resolved = resolveVanillaOggFilePath(p);
+    if (!resolved) continue;
+    const fileName = `${path.basename(p)}.ogg`;
+    results.push({
+      soundPath: p,
+      fileName,
+      label: prettifyTrackBaseName(p),
+    });
+  }
+  return results;
+}
+
+export function readVanillaMusicAudio(soundPath: string): Uint8Array | null {
+  const resolved = resolveVanillaOggFilePath(soundPath);
+  if (!resolved) return null;
+  try {
+    return new Uint8Array(fs.readFileSync(resolved));
+  } catch {
+    return null;
+  }
 }

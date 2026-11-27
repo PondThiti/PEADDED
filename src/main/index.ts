@@ -6,8 +6,11 @@ import {
   applyAiFileEditsToFolder,
   collectWorkspaceContext,
   createAIProvider,
+  executeAddonInspectRequests,
+  extractMentionedRelPathsFromText,
   getPeaddedSystemPrompt,
   isWritableDirectory,
+  parseAddonInspectRequests,
   parseProposedFileEdits,
   undoAiFileEditsById,
 } from '../ai_providers';
@@ -40,6 +43,7 @@ import {
   resetMcpeMusicTrack,
   saveMcpeMusicTrack,
   setMcpeMusicCustomIcon,
+  setMcpeMusicPackInfo,
   uninstallMcpeMusicPackFromMinecraft,
   undoResetMcpeMusic,
 } from './mcpeMusicStore';
@@ -54,7 +58,11 @@ import {
   writeNomeDesuProjectFiles,
 } from './nomedesuGenerator';
 import { resolveActiveProfile } from './minecraftPaths';
-import { readVanillaDiscTextures } from './brarchiveReader';
+import {
+  readVanillaDiscTextures,
+  readVanillaMusicAudio,
+  readVanillaMusicTracksForSoundId,
+} from './brarchiveReader';
 import { getVanillaGameDataSnapshot, readVanillaUiFileContent } from './vanillaUiExtractor';
 import {
   enableMinecraftContentLog,
@@ -196,7 +204,7 @@ function createWindow(): void {
     minWidth: 1020,
     minHeight: 660,
     frame: false,
-    title: 'PEADDED v0.3.8',
+    title: 'PEADDED v0.3.9',
     backgroundColor: settings.theme === 'light' ? '#f5f6f8' : '#0e1014',
     icon: getIconPath(),
     webPreferences: {
@@ -266,8 +274,8 @@ function registerIpcHandlers(): void {
         title: tr(lang, `บันทึก GUI: ${project.name}`, `Saved GUI: ${project.name}`),
         detail: tr(
           lang,
-          `สร้าง/อัปเดตไฟล์ NomeDesu_UI ${fileCount} ไฟล์`,
-          `Generated/updated ${fileCount} NomeDesu_UI files`,
+          `สร้าง/อัปเดตไฟล์ GrangGlamTud Studio ${fileCount} ไฟล์`,
+          `Generated/updated ${fileCount} GrangGlamTud Studio files`,
         ),
         mode: 'gui_creator',
         aiTag: 'Local',
@@ -654,8 +662,19 @@ function registerIpcHandlers(): void {
       'music.game': 'sounds/music/game/game_custom.ogg',
     };
 
-    // If user moved an edited track to another slot, clean up the old slot's audio file
-    if (payload.previousSlot && payload.previousSlot !== payload.slot) {
+    const targetSlots: MusicSlotId[] = Array.from(
+      new Set(
+        payload.slots && payload.slots.length > 0
+          ? payload.slots.filter((s): s is MusicSlotId => s in slotFileMap)
+          : [payload.slot],
+      ),
+    );
+    if (targetSlots.length === 0) {
+      targetSlots.push(payload.slot);
+    }
+
+    // If user moved an edited track to other slot(s) and old slot is no longer selected, clean up its audio file
+    if (payload.previousSlot && !targetSlots.includes(payload.previousSlot)) {
       const prevTrack = project.tracks.find((t) => t.slot === payload.previousSlot);
       if (prevTrack) {
         const prevFull = path.join(project.dirPath, prevTrack.relativePath);
@@ -669,42 +688,48 @@ function registerIpcHandlers(): void {
       }
     }
 
-    // Also remove any legacy nomedesu_res/nomedesu_music file if updating the same slot
-    const existingSameSlot = project.tracks.find((t) => t.slot === payload.slot);
-    const relativePath = slotFileMap[payload.slot];
-    if (existingSameSlot && existingSameSlot.relativePath !== relativePath) {
-      const oldFull = path.join(project.dirPath, existingSameSlot.relativePath);
-      if (fs.existsSync(oldFull)) {
-        try {
-          fs.unlinkSync(oldFull);
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    const fullAudioPath = path.join(project.dirPath, relativePath);
-    fs.mkdirSync(path.dirname(fullAudioPath), { recursive: true });
-    fs.writeFileSync(fullAudioPath, Buffer.from(payload.oggBytes));
+    const audioBuf = Buffer.from(payload.oggBytes);
+    const targetSet = new Set<MusicSlotId>(targetSlots);
+    const nowTs = Date.now();
 
     const nextTracks = project.tracks.filter(
-      (t) => t.slot !== payload.slot && (!payload.previousSlot || t.slot !== payload.previousSlot),
+      (t) => !targetSet.has(t.slot) && (!payload.previousSlot || t.slot !== payload.previousSlot),
     );
-    nextTracks.push({
-      slot: payload.slot,
-      fileName: payload.fileName,
-      relativePath,
-      durationSec: payload.durationSec,
-      trimStartSec: payload.trimStartSec,
-      trimEndSec: payload.trimEndSec,
-      loop: payload.loop,
-      volume: payload.volume,
-      updatedAt: Date.now(),
-    });
+
+    for (const targetSlot of targetSlots) {
+      const existingSameSlot = project.tracks.find((t) => t.slot === targetSlot);
+      const relativePath = slotFileMap[targetSlot];
+      if (existingSameSlot && existingSameSlot.relativePath !== relativePath) {
+        const oldFull = path.join(project.dirPath, existingSameSlot.relativePath);
+        if (fs.existsSync(oldFull)) {
+          try {
+            fs.unlinkSync(oldFull);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const fullAudioPath = path.join(project.dirPath, relativePath);
+      fs.mkdirSync(path.dirname(fullAudioPath), { recursive: true });
+      fs.writeFileSync(fullAudioPath, audioBuf);
+
+      nextTracks.push({
+        slot: targetSlot,
+        fileName: payload.fileName,
+        relativePath,
+        durationSec: payload.durationSec,
+        trimStartSec: payload.trimStartSec,
+        trimEndSec: payload.trimEndSec,
+        loop: payload.loop,
+        volume: payload.volume,
+        updatedAt: nowTs,
+      });
+    }
 
     project.tracks = nextTracks;
     project.musicChoice = 'replace';
-    project.updatedAt = Date.now();
+    project.updatedAt = nowTs;
 
     const soundDefsPath = path.join(project.dirPath, 'sounds/sound_definitions.json');
     fs.mkdirSync(path.dirname(soundDefsPath), { recursive: true });
@@ -715,20 +740,24 @@ function registerIpcHandlers(): void {
     );
 
     const saved = upsertProject(project);
-    incrementStat('musicEditedCount', 1);
+    incrementStat('musicEditedCount', targetSlots.length);
+    const slotLabel =
+      targetSlots.length === 1
+        ? targetSlots[0]
+        : `${targetSlots.length} ${tr(lang, 'ช่อง', 'slots')} (${targetSlots.slice(0, 2).join(', ')}${targetSlots.length > 2 ? ', ...' : ''})`;
     pushActivity({
       title: tr(lang, `บันทึกเพลง: ${payload.fileName}`, `Saved track: ${payload.fileName}`),
       detail: tr(
         lang,
-        `ช่อง ${payload.slot} ในโปรเจกต์ ${project.name}`,
-        `Slot ${payload.slot} in ${project.name}`,
+        `ช่อง ${slotLabel} ในโปรเจกต์ ${project.name}`,
+        `Slot ${slotLabel} in ${project.name}`,
       ),
       mode: 'music_editor',
       aiTag: 'Local',
     });
     pushNotification({
       title: tr(lang, 'อัปเดตเพลงในโปรเจกต์แล้ว', 'Project track updated'),
-      body: `${payload.fileName} -> ${payload.slot}`,
+      body: `${payload.fileName} -> ${slotLabel}`,
       level: 'success',
     });
 
@@ -784,6 +813,30 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('mcpeMusic:discTextures', () => {
     return readVanillaDiscTextures();
+  });
+
+  ipcMain.handle(
+    'mcpeMusic:setPackInfo',
+    (_e, packName: string, packDescription?: string) => {
+      const lang = currentLang();
+      const { resourcePacksDir } = resolveActiveProfile(getSettings());
+      const musicState = setMcpeMusicPackInfo(packName, packDescription, resourcePacksDir);
+      pushActivity({
+        title: tr(lang, `เปลี่ยนชื่อแพ็กเพลง: ${musicState.packName}`, `Renamed music pack: ${musicState.packName}`),
+        detail: 'manifest.json',
+        mode: 'mcpe_music',
+        aiTag: 'Local',
+      });
+      return { musicState, state: buildAppStateSnapshot() };
+    },
+  );
+
+  ipcMain.handle('mcpeMusic:vanillaTracks', (_e, soundId: string) => {
+    return readVanillaMusicTracksForSoundId(soundId);
+  });
+
+  ipcMain.handle('mcpeMusic:readVanillaAudio', (_e, soundPath: string) => {
+    return readVanillaMusicAudio(soundPath);
   });
 
   // Vanilla Game Data (Settings + All Game UI Templates)
@@ -895,8 +948,8 @@ function registerIpcHandlers(): void {
         title: tr(lang, 'ติดตั้งแพ็กเพลงลง Minecraft แล้ว', 'MCPE music pack installed'),
         body: tr(
           lang,
-          `เปิดใช้ "PEADDED MCPE Music Studio" ใน Global Resources (${res.trackCount} เพลง)`,
-          `Enable "PEADDED MCPE Music Studio" in Global Resources (${res.trackCount} tracks)`,
+          `เปิดใช้ "${res.musicState.packName}" ใน Global Resources (${res.trackCount} เพลง)`,
+          `Enable "${res.musicState.packName}" in Global Resources (${res.trackCount} tracks)`,
         ),
         level: 'success',
       });
@@ -904,9 +957,11 @@ function registerIpcHandlers(): void {
     }
 
     if (!mainWindow) throw new Error(tr(lang, 'หน้าต่างหลักไม่พร้อมใช้งาน', 'Main window unavailable'));
+    const curMusicState = getMcpeMusicState(resourcePacksDir);
+    const safeExportName = sanitizeFolderName(curMusicState.packName || 'PEADDED_MCPE_Music');
     const saveRes = await dialog.showSaveDialog(mainWindow, {
       title: tr(lang, 'ส่งออกแพ็กเพลง MCPE (.mcpack)', 'Export MCPE Music Pack (.mcpack)'),
-      defaultPath: path.join(app.getPath('desktop'), 'PEADDED_MCPE_Music.mcpack'),
+      defaultPath: path.join(app.getPath('desktop'), `${safeExportName}.mcpack`),
       filters: [{ name: 'Minecraft Pack (.mcpack)', extensions: ['mcpack'] }],
     });
     if (saveRes.canceled || !saveRes.filePath) {
@@ -1090,28 +1145,101 @@ function registerIpcHandlers(): void {
     const lang = currentLang();
     const provider = getRuntimeProvider(payload.provider);
     const canEditFiles = isWritableDirectory(payload.targetDir);
+
+    // Auto-detect any addon file mentioned in prompt or recent conversation so it's loaded immediately
+    const mentionedText = [
+      payload.prompt,
+      ...payload.history.slice(-4).map((m) => m.content),
+    ].join('\n');
+    const autoFocusFiles =
+      canEditFiles && payload.targetDir
+        ? extractMentionedRelPathsFromText(payload.targetDir, mentionedText)
+        : [];
+    const combinedFocusFiles = Array.from(
+      new Set([...(payload.focusFiles || []), ...autoFocusFiles]),
+    );
+
     const workspaceContext = canEditFiles
-      ? collectWorkspaceContext(payload.targetDir!, payload.focusFiles || [], lang)
+      ? collectWorkspaceContext(payload.targetDir!, combinedFocusFiles, lang)
       : '';
     const mergedContext = [payload.contextSummary, workspaceContext].filter(Boolean).join('\n\n');
-
-    const result = await provider.chat({
-      systemPrompt: getPeaddedSystemPrompt(lang, {
-        canEditFiles,
-        targetLabel: payload.targetLabel || (payload.targetDir ? path.basename(payload.targetDir) : undefined),
-      }),
-      prompt: payload.prompt,
-      history: payload.history,
-      attachments: payload.attachments,
-      contextSummary: mergedContext || undefined,
+    const systemPrompt = getPeaddedSystemPrompt(lang, {
+      canEditFiles,
+      targetLabel:
+        payload.targetLabel || (payload.targetDir ? path.basename(payload.targetDir) : undefined),
     });
+
+    const inspectedFiles: string[] = [...autoFocusFiles];
+    const loopHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...payload.history,
+    ];
+    let currentPrompt = payload.prompt;
+    let currentAttachments = payload.attachments;
+    let currentContext: string | undefined = mergedContext || undefined;
+
+    let result = await provider.chat({
+      systemPrompt,
+      prompt: currentPrompt,
+      history: loopHistory,
+      attachments: currentAttachments,
+      contextSummary: currentContext,
+    });
+
+    // Multi-round addon-scoped file inspection loop (strictly jailed to payload.targetDir!)
+    const MAX_INSPECT_ROUNDS = 4;
+    for (let round = 0; round < MAX_INSPECT_ROUNDS && result.ok && canEditFiles && payload.targetDir; round++) {
+      const { requests } = parseAddonInspectRequests(result.content);
+      if (requests.length === 0) break;
+
+      const exec = executeAddonInspectRequests(payload.targetDir, requests);
+      for (const p of exec.inspectedPaths) {
+        if (!inspectedFiles.includes(p)) inspectedFiles.push(p);
+      }
+
+      // Feed inspected file contents back to the model for the next turn
+      loopHistory.push({ role: 'user', content: currentPrompt });
+      loopHistory.push({ role: 'assistant', content: result.content });
+      currentPrompt = [
+        tr(
+          lang,
+          '[ผลลัพธ์การเปิดดูไฟล์ภายในโฟลเดอร์แอดออน — จำกัดสิทธิ์เฉพาะโฟลเดอร์นี้เท่านั้น]',
+          '[Addon folder file inspection results — strictly scoped to this addon folder]',
+        ),
+        exec.outputText,
+        round === MAX_INSPECT_ROUNDS - 1
+          ? tr(
+              lang,
+              'ตอนนี้ให้สรุปคำตอบสุดท้ายให้ผู้ใช้ได้เลย (และแนบ PEADDED_EDIT หากต้องแก้ไฟล์) โดยไม่ต้องส่ง PEADDED_READ เพิ่มแล้ว',
+              'Now provide your final response to the user (with PEADDED_EDIT blocks if file changes are needed) without requesting more reads.',
+            )
+          : tr(
+              lang,
+              'ใช้ข้อมูลไฟล์ด้านบนตอบคำถามผู้ใช้ (หรือส่ง PEADDED_READ/PEADDED_LIST/PEADDED_SEARCH เพิ่มได้หากยังต้องดูไฟล์อื่นในแอดออนนี้)',
+              'Use the file contents above to answer the user (or emit PEADDED_READ/PEADDED_LIST/PEADDED_SEARCH if you still need another file inside this addon).',
+            ),
+      ].join('\n\n');
+      currentAttachments = [];
+      // Keep context compact on subsequent rounds to stay within CLI/token limits
+      currentContext = payload.contextSummary || undefined;
+
+      result = await provider.chat({
+        systemPrompt,
+        prompt: currentPrompt,
+        history: loopHistory,
+        attachments: currentAttachments,
+        contextSummary: currentContext,
+      });
+    }
 
     let finalContent = result.content;
     let proposedEdits: import('../shared/types').AIProposedFileEdit[] | undefined;
 
     if (result.ok) {
+      // Strip any residual inspect tags if model emitted them on the final round
+      finalContent = parseAddonInspectRequests(finalContent).cleanedText || finalContent;
+
       if (canEditFiles && payload.targetDir) {
-        const parsed = parseProposedFileEdits(result.content, payload.targetDir, lang);
+        const parsed = parseProposedFileEdits(finalContent, payload.targetDir, lang);
         finalContent = parsed.cleanedContent;
         if (parsed.proposedEdits.length > 0) {
           proposedEdits = parsed.proposedEdits;
@@ -1147,6 +1275,7 @@ function registerIpcHandlers(): void {
             ? payload.targetLabel || (payload.targetDir ? path.basename(payload.targetDir) : undefined)
             : undefined,
         proposedEdits,
+        inspectedFiles: inspectedFiles.length > 0 ? inspectedFiles : undefined,
       },
       state: buildAppStateSnapshot(),
     };

@@ -361,8 +361,8 @@ export function ProjectsMode({
               <div style={{ fontSize: 12.5 }}>
                 {tr(
                   lang,
-                  'กด "สร้าง GUI ใหม่" เพื่อเริ่มสร้างแพ็กสไตล์ NomeDesu_UI หรือนำเข้าไฟล์ .mcpack ที่มีอยู่',
-                  'Click "New GUI Project" to build a NomeDesu_UI pack or import an existing .mcpack.',
+                  'กด "สร้าง GUI ใหม่" เพื่อเริ่มสร้างแพ็กสไตล์ GrangGlamTud Studio หรือนำเข้าไฟล์ .mcpack ที่มีอยู่',
+                  'Click "New GUI Project" to build a GrangGlamTud Studio pack or import an existing .mcpack.',
                 )}
               </div>
             </div>
@@ -577,7 +577,7 @@ export function ProjectsMode({
                         ? tr(lang, 'แพ็กทรัพยากร', 'Resource')
                         : tr(lang, 'แพ็กพฤติกรรม', 'Behavior')}
                     </span>
-                    {pack.isNomeDesu && <span className="tag tag-success">NomeDesu_UI</span>}
+                    {pack.isNomeDesu && <span className="tag tag-success">GrangGlamTud</span>}
                   </div>
                   {pack.description && (
                     <div
